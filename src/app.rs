@@ -4,6 +4,7 @@ use egui_snarl::{InPin, NodeId, OutPin, Snarl};
 use midi_maestro::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
 use midi_maestro::engine::{publish_live, Engine, EngineConfig, EngineEvent};
 use midi_maestro::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
+use midi_maestro::mapping_file;
 use midi_maestro::palette_icon::{button_rgb, MIDI_DIN_SVG};
 use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
@@ -22,6 +23,12 @@ use std::time::{Duration, Instant};
 
 const NOT_CONNECTED: &str = "(não conectado)";
 
+#[derive(Clone, Copy)]
+enum MappingDialog {
+    Save,
+    Open,
+}
+
 pub struct SerialMidiApp {
     settings: Settings,
     snarl: Snarl<PatchNode>,
@@ -35,6 +42,8 @@ pub struct SerialMidiApp {
     show_settings: bool,
     show_theme: bool,
     show_about: bool,
+    mapping_dialog: Option<MappingDialog>,
+    mapping_path: String,
     applied_theme: Option<ThemeSettings>,
     lit_until: HashMap<u64, Instant>,
     last_error: Option<String>,
@@ -95,6 +104,8 @@ impl SerialMidiApp {
             show_settings: false,
             show_theme: false,
             show_about: false,
+            mapping_dialog: None,
+            mapping_path: String::new(),
             applied_theme: None,
             lit_until: HashMap::new(),
             last_error: None,
@@ -171,6 +182,159 @@ impl SerialMidiApp {
         if let Err(err) = self.settings.save() {
             self.last_error = Some(err);
         }
+    }
+
+    fn begin_mapping_dialog(&mut self, dialog: MappingDialog) {
+        self.mapping_dialog = Some(dialog);
+        if self.mapping_path.trim().is_empty() {
+            self.mapping_path = default_mapping_path();
+        }
+    }
+
+    fn browse_mapping_path(&mut self, dialog: MappingDialog) {
+        let picked = match dialog {
+            MappingDialog::Save => rfd::FileDialog::new()
+                .set_title("Salvar mapeamento")
+                .add_filter("Mapeamento JSON", &["json"])
+                .set_file_name("mapeamento.json")
+                .save_file(),
+            MappingDialog::Open => rfd::FileDialog::new()
+                .set_title("Abrir mapeamento")
+                .add_filter("Mapeamento JSON", &["json"])
+                .pick_file(),
+        };
+        if let Some(path) = picked {
+            self.mapping_path = path.display().to_string();
+        }
+    }
+
+    fn save_mapping_to_path(&mut self) {
+        let path = mapping_file::with_json_extension(std::path::Path::new(self.mapping_path.trim()));
+        self.settings.patch = self.snapshot_patch();
+        match mapping_file::save_to_path(&path, &self.settings.patch) {
+            Ok(()) => {
+                self.last_error = None;
+                self.mapping_path = path.display().to_string();
+                self.mapping_dialog = None;
+                self.push_log(format!("Mapeamento salvo em {}.", path.display()));
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.push_log(err);
+            }
+        }
+    }
+
+    fn open_mapping_from_path(&mut self) {
+        let path = std::path::PathBuf::from(self.mapping_path.trim());
+        match mapping_file::load_from_path(&path) {
+            Ok(patch) => {
+                self.apply_loaded_mapping(patch, &path.display().to_string());
+                self.mapping_dialog = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.push_log(err);
+            }
+        }
+    }
+
+    fn mapping_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.mapping_dialog else {
+            return;
+        };
+        let mut open = true;
+        let title = match dialog {
+            MappingDialog::Save => "Salvar mapeamento",
+            MappingDialog::Open => "Abrir mapeamento",
+        };
+        let mut browse = false;
+        let mut confirm = false;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .default_pos(egui::pos2(80.0, 160.0))
+            .show(ctx, |ui| {
+                ui.label("Arquivo JSON do mapeamento atual.");
+                ui.label(
+                    RichText::new("Leva os nós, os cabos, as portas e as alterações MIDI.")
+                        .weak(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Caminho");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.mapping_path)
+                            .desired_width(ui.available_width()),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Procurar...").clicked() {
+                        browse = true;
+                    }
+                    let action = match dialog {
+                        MappingDialog::Save => "Salvar",
+                        MappingDialog::Open => "Abrir",
+                    };
+                    if ui.button(action).clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+        if browse {
+            self.browse_mapping_path(dialog);
+        }
+        if confirm {
+            match dialog {
+                MappingDialog::Save => self.save_mapping_to_path(),
+                MappingDialog::Open => self.open_mapping_from_path(),
+            }
+        } else if !open {
+            self.mapping_dialog = None;
+        }
+    }
+
+    fn apply_loaded_mapping(&mut self, patch: midi_maestro::patch::SavedPatch, source: &str) {
+        if self.routing_on || self.engine.is_some() {
+            self.routing_on = false;
+            self.engine = None;
+            self.push_log("Roteamento desligado para abrir o mapeamento.".into());
+        }
+        self.snarl = snarl_from_patch(&patch);
+        self.settings.patch = patch;
+        self.graph_dirty = false;
+        self.ports_dirty = false;
+        self.persist();
+        self.last_error = None;
+        self.push_log(format!("Mapeamento aberto de {source}."));
+        let missing = self.missing_saved_ports();
+        if !missing.is_empty() {
+            self.push_log(format!(
+                "Neste computador não aparecem estas portas: {}. Escolha a porta de novo em cada nó.",
+                missing.join(", ")
+            ));
+        }
+    }
+
+    fn missing_saved_ports(&self) -> Vec<String> {
+        let mut missing = Vec::new();
+        for saved in &self.settings.patch.nodes {
+            let port = saved.node.port.trim();
+            if port.is_empty() {
+                continue;
+            }
+            let present = match saved.node.kind {
+                NodeKind::Serial => self.serial_ports.iter().any(|name| name == port),
+                NodeKind::MidiIn => self.midi_ins.iter().any(|name| name == port),
+                NodeKind::MidiOut => self.midi_outs.iter().any(|name| name == port),
+                NodeKind::VirtualIn | NodeKind::VirtualOut | NodeKind::Rtp => true,
+            };
+            if !present {
+                missing.push(format!("{} ({port})", saved.node.name));
+            }
+        }
+        missing
     }
 
     fn restart_engine(&mut self) {
@@ -276,6 +440,14 @@ impl eframe::App for SerialMidiApp {
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Arquivo", |ui| {
+                    if ui.button("Salvar mapeamento...").clicked() {
+                        ui.close();
+                        self.begin_mapping_dialog(MappingDialog::Save);
+                    }
+                    if ui.button("Abrir mapeamento...").clicked() {
+                        ui.close();
+                        self.begin_mapping_dialog(MappingDialog::Open);
+                    }
                     if ui.button("Preferências...").clicked() {
                         self.show_settings = true;
                         ui.close();
@@ -430,6 +602,7 @@ impl eframe::App for SerialMidiApp {
         if self.show_about {
             self.about_window(ui.ctx());
         }
+        self.mapping_window(ui.ctx());
     }
 
     fn on_exit(&mut self) {
@@ -923,6 +1096,14 @@ impl SerialMidiApp {
             });
         self.show_about = open;
     }
+}
+
+fn default_mapping_path() -> String {
+    std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("mapeamento.json")
+        .display()
+        .to_string()
 }
 
 fn snarl_from_patch(patch: &SavedPatch) -> Snarl<PatchNode> {

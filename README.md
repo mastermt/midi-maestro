@@ -20,6 +20,7 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
 - Abre uma sessão RTP-MIDI: escuta convites na porta indicada e, se houver endereço, convida outro participante. A porta de dados é a porta de controle mais um. Esta sessão não envia diário de recuperação.
 - Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
 - Guarda o grafo, as portas e as preferências.
+- O menu **Arquivo** salva o mapeamento atual num arquivo JSON e abre esse arquivo em outro computador. O arquivo leva os nós, os cabos, as portas escolhidas e as alterações MIDI. O tema e as outras preferências ficam só neste computador.
 
 O padrão da serial continua 115200, 8 bits, sem paridade, 1 bit de parada e sem controle de fluxo. No Linux, ao abrir a serial, o programa tenta ativar o modo de baixa latência do driver.
 
@@ -92,6 +93,8 @@ Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse
 O menu **Estilo** escolhe um tema: Padrão, Claro ou Prophet-5. Em **Temas...** dá para trocar a fonte, o tamanho do texto, o formato dos botões e as cores. O tema Prophet-5 usa chaves liga/desliga retangulares, com lâmpada âmbar. O tema escolhido fica em `settings.json`.
 
 As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do MIDI Maestro. Se já existir um arquivo da versão anterior, chamada serial-midi, ele é lido na primeira abertura.
+
+Para levar o mapeamento a outro computador, use **Arquivo → Salvar mapeamento...**, informe o caminho do arquivo JSON e copie esse arquivo. No outro computador, use **Arquivo → Abrir mapeamento...**. **Procurar...** abre a janela de arquivos do sistema quando ela está disponível. Se o nome de uma porta não existir no outro computador, o programa avisa e mantém o nome salvo até você escolher outra porta.
 
 ## Licença
 
