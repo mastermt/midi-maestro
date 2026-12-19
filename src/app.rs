@@ -4,6 +4,7 @@ use egui_snarl::{InPin, NodeId, OutPin, Snarl};
 use midi_maestro::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
 use midi_maestro::engine::{publish_live, Engine, EngineConfig, EngineEvent};
 use midi_maestro::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
+use midi_maestro::palette_icon::{button_rgb, MIDI_DIN_SVG};
 use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
@@ -977,10 +978,22 @@ fn short_status(node: &PatchNode) -> String {
 }
 
 fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
-    let color = palette_fill(kind, theme);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 52.0), egui::Sense::click());
     let radius = f32::from(theme.button_style.corner_radius());
-    ui.painter().rect_filled(rect, radius, color);
+    let face = if response.hovered() {
+        ThemeColors::color(theme.colors.accent)
+    } else {
+        ThemeColors::color(theme.colors.button)
+    };
+    ui.painter().rect_filled(rect, radius, face);
+    let [r, g, b] = button_rgb(kind);
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 18.0),
+        egui::vec2(28.0, 28.0),
+    );
+    egui::Image::from_bytes("bytes://midi-maestro/midi-din.svg", MIDI_DIN_SVG)
+        .tint(Color32::from_rgb(r, g, b))
+        .paint_at(ui, icon);
     let label = match kind {
         NodeKind::Serial => "SER",
         NodeKind::MidiIn => "IN",
@@ -990,36 +1003,13 @@ fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> e
         NodeKind::Rtp => "RTP",
     };
     ui.painter().text(
-        rect.center(),
+        egui::pos2(rect.center().x, rect.bottom() - 8.0),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(12.0),
-        contrasting_text(color),
+        egui::FontId::proportional(10.0),
+        ThemeColors::color(theme.colors.text),
     );
     response.on_hover_text(kind.title())
-}
-
-fn palette_fill(kind: NodeKind, theme: &ThemeSettings) -> Color32 {
-    let accent = ThemeColors::color(theme.colors.accent);
-    let on = ThemeColors::color(theme.colors.on);
-    match kind {
-        NodeKind::Serial => accent,
-        NodeKind::MidiIn => on,
-        NodeKind::MidiOut => Color32::from_rgb(180, 120, 60),
-        NodeKind::VirtualIn => Color32::from_rgb(36, 110, 72),
-        NodeKind::VirtualOut => Color32::from_rgb(160, 110, 70),
-        NodeKind::Rtp => Color32::from_rgb(70, 100, 150),
-    }
-}
-
-fn contrasting_text(fill: Color32) -> Color32 {
-    let [r, g, b, _] = fill.to_array();
-    let luminance = (u16::from(r) * 3 + u16::from(g) * 6 + u16::from(b)) / 10;
-    if luminance > 150 {
-        Color32::from_rgb(28, 24, 20)
-    } else {
-        Color32::from_rgb(250, 246, 238)
-    }
 }
 
 fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> bool {

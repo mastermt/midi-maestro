@@ -77,7 +77,7 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 
 ## Uso
 
-1. Na barra flutuante, clique no ícone da porta que quer criar.
+1. Na barra flutuante, clique no ícone da porta que quer criar. Cada botão mostra o conector MIDI de 5 pinos, numa cor própria.
 2. Clique no ícone de configuração do nó, escolha a porta e, se quiser, acrescente alterações MIDI.
 3. Arraste do pino de saída de um nó até o pino de entrada de outro. O cabo copia as mensagens.
 4. Marque **Ligado** na barra para abrir as portas.
