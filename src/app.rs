@@ -5,7 +5,7 @@ use midi_maestro::bridge::{list_midi_inputs, list_midi_outputs, list_serial_port
 use midi_maestro::engine::{publish_live, Engine, EngineConfig, EngineEvent};
 use midi_maestro::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
 use midi_maestro::mapping_file;
-use midi_maestro::palette_icon::{button_rgb, MIDI_DIN_SVG};
+use midi_maestro::palette_icon::{button_rgb, tintable_midi_din_svg};
 use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
@@ -1248,9 +1248,12 @@ fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> e
         egui::pos2(rect.center().x, rect.top() + 18.0),
         egui::vec2(28.0, 28.0),
     );
-    egui::Image::from_bytes("bytes://midi-maestro/midi-din.svg", MIDI_DIN_SVG)
-        .tint(Color32::from_rgb(r, g, b))
-        .paint_at(ui, icon);
+    egui::Image::from_bytes(
+        "bytes://midi-maestro/midi-din-tint.svg",
+        tintable_midi_din_svg(),
+    )
+    .tint(Color32::from_rgb(r, g, b))
+    .paint_at(ui, icon);
     let label = match kind {
         NodeKind::Serial => "SER",
         NodeKind::MidiIn => "IN",
