@@ -1,6 +1,7 @@
 //! Preferências persistidas em JSON no diretório de configuração do usuário.
 
 use crate::mapping::MidiOutputRoute;
+use crate::patch::{NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -26,7 +27,7 @@ pub enum FlowControl {
     Software,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub last_serial_port: String,
     pub last_midi_in: String,
@@ -40,6 +41,8 @@ pub struct Settings {
     pub flow_control: FlowControl,
     pub scrollback: usize,
     pub debug: bool,
+    #[serde(default)]
+    pub patch: SavedPatch,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             flow_control: FlowControl::None,
             scrollback: 75,
             debug: false,
+            patch: SavedPatch::default(),
         }
     }
 }
@@ -70,6 +74,7 @@ impl Settings {
         };
         let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
         settings.normalize_outputs();
+        settings.ensure_patch();
         settings
     }
 
@@ -96,6 +101,82 @@ impl Settings {
         if let Some(first) = self.midi_outputs.first() {
             self.last_midi_out = first.port.clone();
         }
+    }
+
+    /// Se ainda não há grafo salvo, monta um a partir das portas da versão anterior.
+    pub fn ensure_patch(&mut self) {
+        if !self.patch.nodes.is_empty() {
+            if self.patch.next_id == 0 {
+                self.patch.next_id = self
+                    .patch
+                    .nodes
+                    .iter()
+                    .map(|saved| saved.node.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+            }
+            return;
+        }
+        let mut next_id = 1u64;
+        let mut place = |kind: NodeKind, port: String, baud: u32, rules: Vec<crate::mapping::MapRule>, x: f32, y: f32| {
+            let id = next_id;
+            next_id += 1;
+            let mut node = PatchNode::new(id, kind, id as usize);
+            node.port = port;
+            node.baud_rate = baud;
+            node.rules = rules;
+            self.patch.nodes.push(SavedNode { x, y, node });
+            id
+        };
+        let serial = if self.last_serial_port.is_empty() && self.last_midi_in.is_empty() && self.midi_outputs.iter().all(|route| route.port.is_empty()) {
+            None
+        } else {
+            Some(place(
+                NodeKind::Serial,
+                self.last_serial_port.clone(),
+                self.baud_rate,
+                Vec::new(),
+                80.0,
+                120.0,
+            ))
+        };
+        if !self.last_midi_in.is_empty() {
+            let midi_in = place(
+                NodeKind::MidiIn,
+                self.last_midi_in.clone(),
+                self.baud_rate,
+                Vec::new(),
+                80.0,
+                280.0,
+            );
+            if let Some(serial) = serial {
+                self.patch.wires.push(SavedWire {
+                    from: midi_in,
+                    to: serial,
+                });
+            }
+        }
+        for (index, route) in self.midi_outputs.iter().enumerate() {
+            if route.port.is_empty() && self.last_serial_port.is_empty() {
+                continue;
+            }
+            let output = place(
+                NodeKind::MidiOut,
+                route.port.clone(),
+                self.baud_rate,
+                route.rules.clone(),
+                420.0,
+                80.0 + index as f32 * 140.0,
+            );
+            if let Some(serial) = serial {
+                self.patch.wires.push(SavedWire {
+                    from: serial,
+                    to: output,
+                });
+            }
+        }
+        self.patch.next_id = next_id;
     }
 
     pub fn reset_serial_defaults(&mut self) {
@@ -126,6 +207,18 @@ mod tests {
         assert_eq!(settings.flow_control, FlowControl::None);
         assert_eq!(settings.scrollback, 75);
         assert!(!settings.debug);
+        assert!(settings.patch.nodes.is_empty());
+    }
+
+    #[test]
+    fn old_port_choices_become_a_patch() {
+        let mut settings = Settings::default();
+        settings.last_serial_port = "/dev/ttyUSB0".into();
+        settings.last_midi_in = "Teclado".into();
+        settings.midi_outputs[0].port = "Sintetizador".into();
+        settings.ensure_patch();
+        assert_eq!(settings.patch.nodes.len(), 3);
+        assert_eq!(settings.patch.wires.len(), 2);
     }
 
     #[test]

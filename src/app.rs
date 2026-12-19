@@ -1,11 +1,15 @@
-use serial_midi::bridge::{
-    list_midi_inputs, list_midi_outputs, list_serial_ports, Bridge, BridgeConfig, BridgeEvent,
-};
-use serial_midi::mapping::{
-    default_rule, MapRule, MidiOutputRoute, RuleTemplate, VoiceKind, MAX_MIDI_OUTPUTS,
+use eframe::egui::{self, Color32, RichText};
+use egui_snarl::ui::{PinInfo, SnarlStyle, SnarlViewer, WireStyle};
+use egui_snarl::{InPin, NodeId, OutPin, Snarl};
+use serial_midi::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
+use serial_midi::engine::{publish_live, Engine, EngineConfig, EngineEvent};
+use serial_midi::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
+use serial_midi::patch::{
+    connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
 use serial_midi::settings::{FlowControl, Parity, Settings, BAUD_RATES};
-use eframe::egui::{self, Color32, RichText};
+use serial_midi::virtual_midi::{virtual_port_help, virtual_ports_available};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,48 +18,57 @@ const NOT_CONNECTED: &str = "(não conectado)";
 
 pub struct SerialMidiApp {
     settings: Settings,
-    bridge_on: bool,
+    snarl: Snarl<PatchNode>,
+    routing_on: bool,
     serial_ports: Vec<String>,
     midi_ins: Vec<String>,
     midi_outs: Vec<String>,
-    bridge: Option<Bridge>,
+    engine: Option<Engine>,
+    live: Arc<Mutex<SavedPatch>>,
     log: Vec<String>,
     show_settings: bool,
     show_about: bool,
-    serial_lit_until: Option<Instant>,
-    midi_in_lit_until: Option<Instant>,
-    midi_out_lit_until: Option<Instant>,
+    lit_until: HashMap<u64, Instant>,
     last_error: Option<String>,
     debug_enabled: Arc<AtomicBool>,
-    output_routes: Arc<Mutex<Vec<MidiOutputRoute>>>,
-    show_maps: bool,
+    ports_dirty: bool,
+    graph_dirty: bool,
 }
 
 impl SerialMidiApp {
     pub fn new() -> Self {
         let mut settings = Settings::load();
         settings.normalize_outputs();
+        settings.ensure_patch();
+        let snarl = snarl_from_patch(&settings.patch);
+        let live = Arc::new(Mutex::new(settings.patch.clone()));
         let debug_enabled = Arc::new(AtomicBool::new(settings.debug));
-        let output_routes = Arc::new(Mutex::new(settings.midi_outputs.clone()));
         let mut app = Self {
             settings,
-            debug_enabled,
-            output_routes,
-            show_maps: false,
-            bridge_on: false,
+            snarl,
+            routing_on: false,
             serial_ports: Vec::new(),
             midi_ins: Vec::new(),
             midi_outs: Vec::new(),
-            bridge: None,
+            engine: None,
+            live,
             log: Vec::new(),
             show_settings: false,
             show_about: false,
-            serial_lit_until: None,
-            midi_in_lit_until: None,
-            midi_out_lit_until: None,
+            lit_until: HashMap::new(),
             last_error: None,
+            debug_enabled,
+            ports_dirty: false,
+            graph_dirty: false,
         };
         app.refresh_ports();
+        app.push_log(
+            "Clique num ícone da barra para criar um nó. Arraste de uma saída até uma entrada para ligar o cabo."
+                .into(),
+        );
+        if !virtual_ports_available() {
+            app.push_log(virtual_port_help().into());
+        }
         app
     }
 
@@ -69,11 +82,6 @@ impl SerialMidiApp {
             Ok(ports) => self.midi_outs = ports,
             Err(err) => self.push_log(format!("Falha ao listar saídas MIDI: {err}")),
         }
-        if !self.settings.last_serial_port.is_empty()
-            && !self.serial_ports.contains(&self.settings.last_serial_port)
-        {
-            // Mantém o nome salvo mesmo se a porta sumiu, para o usuário ver a escolha anterior.
-        }
     }
 
     fn push_log(&mut self, line: String) {
@@ -85,89 +93,133 @@ impl SerialMidiApp {
         }
     }
 
+    fn snapshot_patch(&self) -> SavedPatch {
+        let mut patch = SavedPatch {
+            next_id: self.settings.patch.next_id,
+            nodes: Vec::new(),
+            wires: Vec::new(),
+        };
+        let mut id_of = HashMap::new();
+        for (node_id, pos, node) in self.snarl.nodes_pos_ids() {
+            id_of.insert(node_id, node.id);
+            patch.nodes.push(SavedNode {
+                x: pos.x,
+                y: pos.y,
+                node: node.clone(),
+            });
+        }
+        for (from, to) in self.snarl.wires() {
+            if let (Some(from_id), Some(to_id)) = (id_of.get(&from.node), id_of.get(&to.node)) {
+                patch.wires.push(SavedWire {
+                    from: *from_id,
+                    to: *to_id,
+                });
+            }
+        }
+        patch
+    }
+
     fn persist(&mut self) {
-        self.settings.normalize_outputs();
-        self.sync_routes();
+        self.settings.patch = self.snapshot_patch();
+        publish_live(&self.live, &self.settings.patch);
         if let Err(err) = self.settings.save() {
             self.last_error = Some(err);
         }
     }
 
-    fn sync_routes(&mut self) {
-        if let Ok(mut routes) = self.output_routes.lock() {
-            *routes = self.settings.midi_outputs.clone();
-        }
-    }
-
-    fn restart_bridge(&mut self) {
-        self.bridge = None;
-        if !self.bridge_on {
+    fn restart_engine(&mut self) {
+        self.engine = None;
+        if !self.routing_on {
             return;
         }
-        let serial = empty_to_none(&self.settings.last_serial_port);
-        let midi_in = empty_to_none(&self.settings.last_midi_in);
-        let has_output = self
-            .settings
-            .midi_outputs
-            .iter()
-            .any(|route| route.enabled && !route.port.is_empty());
-        if serial.is_none() && midi_in.is_none() && !has_output {
-            self.bridge_on = false;
-            self.push_log("Escolha ao menos uma porta antes de ligar a ponte.".into());
+        self.settings.patch = self.snapshot_patch();
+        publish_live(&self.live, &self.settings.patch);
+        if self.settings.patch.nodes.is_empty() {
+            self.routing_on = false;
+            self.push_log("Crie ao menos um nó antes de ligar o roteamento.".into());
             return;
         }
-        self.log.clear();
         self.debug_enabled
             .store(self.settings.debug, Ordering::Relaxed);
-        self.sync_routes();
-        match Bridge::start(BridgeConfig {
-            serial_port: serial,
-            midi_in,
+        match Engine::start(EngineConfig {
+            patch: self.settings.patch.clone(),
             settings: self.settings.clone(),
             debug: self.debug_enabled.clone(),
-            outputs: self.output_routes.clone(),
+            live: self.live.clone(),
         }) {
-            Ok(bridge) => self.bridge = Some(bridge),
+            Ok(engine) => {
+                self.engine = Some(engine);
+                self.push_log("Roteamento ligado.".into());
+            }
             Err(err) => {
-                self.bridge_on = false;
+                self.routing_on = false;
                 self.push_log(err);
             }
         }
-        self.persist();
     }
 
-    fn drain_bridge(&mut self) {
-        let Some(bridge) = self.bridge.as_ref() else {
+    fn drain_engine(&mut self) {
+        let Some(engine) = self.engine.as_ref() else {
             return;
         };
-        let events = bridge.poll();
+        let events = engine.poll();
         let now = Instant::now();
         for event in events {
             match event {
-                BridgeEvent::Status(line) => self.push_log(line),
-                BridgeEvent::Debug(line) => {
+                EngineEvent::Status(line) => self.push_log(line),
+                EngineEvent::Debug(line) => {
                     if self.settings.debug {
                         self.push_log(line);
                     }
                 }
-                BridgeEvent::SerialActivity => {
-                    self.serial_lit_until = Some(now + Duration::from_millis(120));
-                }
-                BridgeEvent::MidiInActivity => {
-                    self.midi_in_lit_until = Some(now + Duration::from_millis(120));
-                }
-                BridgeEvent::MidiOutActivity => {
-                    self.midi_out_lit_until = Some(now + Duration::from_millis(120));
+                EngineEvent::Activity(id) => {
+                    self.lit_until
+                        .insert(id, now + Duration::from_millis(140));
                 }
             }
         }
+    }
+
+    fn add_node(&mut self, kind: NodeKind) {
+        let count = self
+            .snarl
+            .nodes()
+            .filter(|node| node.kind == kind)
+            .count();
+        if count >= MAX_NODES_PER_KIND {
+            self.push_log(format!(
+                "O limite é de {MAX_NODES_PER_KIND} nós de {}.",
+                kind.title()
+            ));
+            return;
+        }
+        if self.settings.patch.next_id == 0 {
+            self.settings.patch.next_id = 1;
+        }
+        let id = self.settings.patch.next_id;
+        self.settings.patch.next_id += 1;
+        let mut node = PatchNode::new(id, kind, count + 1);
+        if kind == NodeKind::Serial {
+            node.baud_rate = self.settings.baud_rate;
+        }
+        if kind == NodeKind::Rtp {
+            node.rtp_port = next_rtp_port(&self.snarl);
+            node.rtp_remote_port = 5004;
+        }
+        let offset = self.snarl.nodes().count() as f32;
+        self.snarl.insert_node(
+            egui::pos2(80.0 + (offset % 4.0) * 40.0, 90.0 + (offset % 5.0) * 36.0),
+            node,
+        );
+        self.graph_dirty = true;
+        self.ports_dirty = true;
     }
 }
 
 impl eframe::App for SerialMidiApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_bridge();
-        if self.bridge.is_some() {
+        self.drain_engine();
+        if self.engine.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }
@@ -193,123 +245,20 @@ impl eframe::App for SerialMidiApp {
             });
         });
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Ponte Serial ↔ MIDI");
-            ui.label(
-                RichText::new(
-                    "Reimplementação independente para ligar dispositivos seriais, como Arduinos, a portas MIDI.",
-                )
-                .weak(),
-            );
-            ui.add_space(8.0);
-
-            let mut changed = false;
+        egui::Panel::bottom("log").resizable(true).default_size(140.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut on = self.bridge_on;
-                if ui.checkbox(&mut on, "Ponte serial ↔ MIDI ligada").changed() {
-                    self.bridge_on = on;
-                    changed = true;
+                if ui
+                    .checkbox(&mut self.settings.debug, "Depurar mensagens MIDI")
+                    .changed()
+                {
+                    self.debug_enabled
+                        .store(self.settings.debug, Ordering::Relaxed);
+                    self.persist();
                 }
-                if ui.button("Atualizar portas").clicked() {
-                    self.refresh_ports();
-                }
-                if ui.button("Abrir").clicked() {
-                    self.bridge_on = true;
-                    changed = true;
-                }
-                if ui.button("Fechar").clicked() {
-                    self.bridge_on = false;
-                    changed = true;
+                if ui.button("Limpar registro").clicked() {
+                    self.log.clear();
                 }
             });
-
-            ui.add_space(8.0);
-            ui.columns(2, |columns| {
-                columns[0].group(|ui| {
-                    ui.label("Porta serial");
-                    let previous = self.settings.last_serial_port.clone();
-                    port_combo(
-                        ui,
-                        "serial",
-                        &mut self.settings.last_serial_port,
-                        &self.serial_ports,
-                    );
-                    if self.settings.last_serial_port != previous {
-                        changed = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Baud");
-                        let previous_baud = self.settings.baud_rate;
-                        egui::ComboBox::from_id_salt("baud")
-                            .selected_text(self.settings.baud_rate.to_string())
-                            .show_ui(ui, |ui| {
-                                for rate in BAUD_RATES {
-                                    ui.selectable_value(
-                                        &mut self.settings.baud_rate,
-                                        *rate,
-                                        rate.to_string(),
-                                    );
-                                }
-                            });
-                        if self.settings.baud_rate != previous_baud {
-                            changed = true;
-                        }
-                        led(ui, lit(self.serial_lit_until));
-                        ui.label("serial");
-                    });
-                });
-
-                columns[1].group(|ui| {
-                    ui.label("MIDI Out  (serial → MIDI)");
-                    let active = self
-                        .settings
-                        .midi_outputs
-                        .iter()
-                        .filter(|route| route.enabled && !route.port.is_empty())
-                        .count();
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{active} de {} saídas", MAX_MIDI_OUTPUTS));
-                        led(ui, lit(self.midi_out_lit_until));
-                    });
-                    if ui.button("Saídas e mapas...").clicked() {
-                        self.show_maps = true;
-                    }
-
-                    ui.add_space(6.0);
-                    ui.label("MIDI In  (MIDI → serial)");
-                    let previous_in = self.settings.last_midi_in.clone();
-                    ui.horizontal(|ui| {
-                        port_combo(
-                            ui,
-                            "midi-in",
-                            &mut self.settings.last_midi_in,
-                            &self.midi_ins,
-                        );
-                        led(ui, lit(self.midi_in_lit_until));
-                    });
-                    if self.settings.last_midi_in != previous_in {
-                        changed = true;
-                    }
-                });
-            });
-
-            ui.add_space(8.0);
-            if ui
-                .checkbox(&mut self.settings.debug, "Depurar mensagens MIDI")
-                .changed()
-            {
-                self.debug_enabled
-                    .store(self.settings.debug, Ordering::Relaxed);
-                self.persist();
-                if self.settings.debug {
-                    self.push_log("Depuração de mensagens MIDI ligada.".into());
-                } else {
-                    self.push_log("Depuração de mensagens MIDI desligada.".into());
-                }
-            }
-
-            ui.separator();
-            ui.label("Registro");
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
@@ -321,20 +270,75 @@ impl eframe::App for SerialMidiApp {
                         ui.monospace(line);
                     }
                 });
-
             if let Some(err) = &self.last_error {
                 ui.colored_label(Color32::LIGHT_RED, err);
             }
+        });
 
-            if changed {
-                self.persist();
-                self.restart_bridge();
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut style = SnarlStyle::new();
+            style.bg_pattern = Some(egui_snarl::ui::BackgroundPattern::NoPattern);
+            style.wire_style = Some(WireStyle::Bezier5);
+            style.wire_width = Some(3.0);
+
+            let mut viewer = PatchViewer {
+                serial_ports: &self.serial_ports,
+                midi_ins: &self.midi_ins,
+                midi_outs: &self.midi_outs,
+                lit_until: &self.lit_until,
+                ports_dirty: false,
+                rules_dirty: false,
+                remove: None,
+            };
+            self.snarl.show(&mut viewer, &style, "patch", ui);
+            if let Some(node_id) = viewer.remove {
+                self.snarl.remove_node(node_id);
+                self.ports_dirty = true;
+            }
+            if viewer.rules_dirty {
+                self.graph_dirty = true;
+                self.settings.patch = self.snapshot_patch();
+                publish_live(&self.live, &self.settings.patch);
+            }
+            if viewer.ports_dirty {
+                self.ports_dirty = true;
             }
         });
 
-        if self.show_maps {
-            self.maps_window(ui.ctx());
+        egui::Area::new(egui::Id::unique("serial-midi-palette"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 36.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut on = self.routing_on;
+                        if ui.checkbox(&mut on, "Ligado").changed() {
+                            self.routing_on = on;
+                            self.restart_engine();
+                        }
+                        if ui.button("Atualizar portas").clicked() {
+                            self.refresh_ports();
+                        }
+                        ui.separator();
+                        for kind in NodeKind::PALETTE {
+                            if palette_button(ui, kind).clicked() {
+                                self.add_node(kind);
+                            }
+                        }
+                    });
+                });
+            });
+
+        if self.ports_dirty {
+            self.ports_dirty = false;
+            self.persist();
+            if self.routing_on {
+                self.restart_engine();
+            }
+        } else if self.graph_dirty {
+            self.graph_dirty = false;
+            self.persist();
         }
+
         if self.show_settings {
             self.settings_window(ui.ctx());
         }
@@ -344,95 +348,278 @@ impl eframe::App for SerialMidiApp {
     }
 
     fn on_exit(&mut self) {
-        self.bridge = None;
+        self.engine = None;
         self.persist();
     }
 }
 
-impl SerialMidiApp {
-    fn maps_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+struct PatchViewer<'a> {
+    serial_ports: &'a [String],
+    midi_ins: &'a [String],
+    midi_outs: &'a [String],
+    lit_until: &'a HashMap<u64, Instant>,
+    ports_dirty: bool,
+    rules_dirty: bool,
+    remove: Option<NodeId>,
+}
+
+impl SnarlViewer<PatchNode> for PatchViewer<'_> {
+    fn title(&mut self, node: &PatchNode) -> String {
+        node.name.clone()
+    }
+
+    fn inputs(&mut self, node: &PatchNode) -> usize {
+        usize::from(node.kind.has_input())
+    }
+
+    fn outputs(&mut self, node: &PatchNode) -> usize {
+        usize::from(node.kind.has_output())
+    }
+
+    fn show_input(
+        &mut self,
+        _pin: &InPin,
+        ui: &mut egui::Ui,
+        _snarl: &mut Snarl<PatchNode>,
+    ) -> impl egui_snarl::ui::SnarlPin + 'static {
+        ui.label("entra");
+        PinInfo::circle()
+            .with_fill(Color32::from_rgb(90, 170, 220))
+            .with_wire_color(Color32::from_rgb(210, 170, 70))
+    }
+
+    fn show_output(
+        &mut self,
+        _pin: &OutPin,
+        ui: &mut egui::Ui,
+        _snarl: &mut Snarl<PatchNode>,
+    ) -> impl egui_snarl::ui::SnarlPin + 'static {
+        ui.label("sai");
+        PinInfo::circle()
+            .with_fill(Color32::from_rgb(220, 150, 70))
+            .with_wire_color(Color32::from_rgb(210, 170, 70))
+    }
+
+    fn has_body(&mut self, _node: &PatchNode) -> bool {
+        true
+    }
+
+    fn show_header(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<PatchNode>,
+    ) {
+        let Some(item) = snarl.get_node(node).cloned() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            let lit = self
+                .lit_until
+                .get(&item.id)
+                .is_some_and(|until| Instant::now() < *until);
+            led(ui, lit);
+            ui.label(RichText::new(&item.name).strong());
+            let gear = if item.expanded { "▾" } else { "⚙" };
+            if ui
+                .button(gear)
+                .on_hover_text("Configurar porta e alterações MIDI")
+                .clicked()
+            {
+                if let Some(node) = snarl.get_node_mut(node) {
+                    node.expanded = !node.expanded;
+                }
+                self.rules_dirty = true;
+            }
+        });
+    }
+
+    fn show_body(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<PatchNode>,
+    ) {
+        let Some(kind) = snarl.get_node(node).map(|item| item.kind) else {
+            return;
+        };
+        let expanded = snarl.get_node(node).is_some_and(|item| item.expanded);
+        if !expanded {
+            ui.horizontal(|ui| {
+                if let Some(item) = snarl.get_node(node) {
+                    ui.label(RichText::new(short_status(item)).weak());
+                }
+                if ui
+                    .button("⚙")
+                    .on_hover_text("Configurar porta e alterações MIDI")
+                    .clicked()
+                {
+                    if let Some(item) = snarl.get_node_mut(node) {
+                        item.expanded = true;
+                    }
+                    self.rules_dirty = true;
+                }
+            });
+            return;
+        }
+
+        ui.vertical(|ui| {
+        ui.set_min_width(280.0);
+        ui.set_max_width(320.0);
+        let ports = match kind {
+            NodeKind::Serial => self.serial_ports,
+            NodeKind::MidiIn => self.midi_ins,
+            NodeKind::MidiOut => self.midi_outs,
+            _ => &[],
+        };
         let mut ports_changed = false;
         let mut rules_changed = false;
-        egui::Window::new("Saídas MIDI e mapas")
-            .open(&mut open)
-            .default_size([720.0, 520.0])
-            .show(ctx, |ui| {
-                ui.label("A serial pode ser copiada para até 16 saídas. Cada saída tem uma lista de regras, aplicadas em ordem, como no Data Mapping do MIDI-OX.");
-                ui.label("Transposição e oitavas se somam. Notas fora de 0–127 não são copiadas. Sustain é o controle 64.");
-                ui.add_space(6.0);
-                if self.settings.midi_outputs.len() < MAX_MIDI_OUTPUTS
-                    && ui.button("Adicionar saída").clicked()
-                {
-                    self.settings.midi_outputs.push(MidiOutputRoute::default());
+        if let Some(item) = snarl.get_node_mut(node) {
+            ui.horizontal(|ui| {
+                ui.label("Nome");
+                if ui.text_edit_singleline(&mut item.name).changed() {
                     ports_changed = true;
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let mut remove_output = None;
-                    for (index, route) in self.settings.midi_outputs.iter_mut().enumerate() {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .checkbox(&mut route.enabled, format!("Saída {}", index + 1))
-                                    .changed()
-                                {
-                                    ports_changed = true;
-                                }
-                                let previous = route.port.clone();
-                                port_combo(
-                                    ui,
-                                    &format!("map-out-{index}"),
-                                    &mut route.port,
-                                    &self.midi_outs,
-                                );
-                                if route.port != previous {
-                                    ports_changed = true;
-                                }
-                                if ui.button("Remover").clicked() {
-                                    remove_output = Some(index);
-                                }
-                            });
-                            let mut remove_rule = None;
-                            for (rule_index, rule) in route.rules.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{}. {}", rule_index + 1, rule.label()));
-                                    if edit_rule(ui, index, rule_index, rule) {
-                                        rules_changed = true;
-                                    }
-                                    if ui.button("Tirar").clicked() {
-                                        remove_rule = Some(rule_index);
-                                    }
-                                });
-                            }
-                            if let Some(rule_index) = remove_rule {
-                                route.rules.remove(rule_index);
-                                rules_changed = true;
-                            }
-                            ui.horizontal(|ui| {
-                                for template in RuleTemplate::ALL {
-                                    if ui.button(template.label()).clicked() {
-                                        route.rules.push(default_rule(template));
-                                        rules_changed = true;
-                                    }
-                                }
-                            });
-                        });
-                    }
-                    if let Some(index) = remove_output {
-                        self.settings.midi_outputs.remove(index);
+            });
+            match item.kind {
+                NodeKind::Serial | NodeKind::MidiIn | NodeKind::MidiOut => {
+                    let previous = item.port.clone();
+                    port_combo(ui, &format!("port-{}", item.id), &mut item.port, ports);
+                    if item.port != previous {
                         ports_changed = true;
                     }
+                }
+                NodeKind::VirtualIn | NodeKind::VirtualOut => {
+                    ui.label(virtual_port_help());
+                }
+                NodeKind::Rtp => {
+                    ui.label("Porta local de controle (a de dados é a seguinte)");
+                    let mut port = i32::from(item.rtp_port);
+                    if ui
+                        .add(egui::DragValue::new(&mut port).range(1024..=65534))
+                        .changed()
+                    {
+                        item.rtp_port = port as u16;
+                        ports_changed = true;
+                    }
+                    ui.label("Convidar participante (opcional)");
+                    if ui.text_edit_singleline(&mut item.rtp_host).changed() {
+                        ports_changed = true;
+                    }
+                    let mut remote = i32::from(item.rtp_remote_port);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut remote)
+                                .range(1024..=65534)
+                                .prefix("porta remota "),
+                        )
+                        .changed()
+                    {
+                        item.rtp_remote_port = remote as u16;
+                        ports_changed = true;
+                    }
+                    ui.label("Deixe o endereço vazio para só aceitar convites.");
+                }
+            }
+            if item.kind == NodeKind::Serial {
+                let previous = item.baud_rate;
+                egui::ComboBox::from_id_salt(format!("baud-{}", item.id))
+                    .selected_text(item.baud_rate.to_string())
+                    .show_ui(ui, |ui| {
+                        for rate in BAUD_RATES {
+                            ui.selectable_value(&mut item.baud_rate, *rate, rate.to_string());
+                        }
+                    });
+                if item.baud_rate != previous {
+                    ports_changed = true;
+                }
+            }
+
+            ui.separator();
+            ui.label("Alterações MIDI neste nó");
+            ui.label(
+                RichText::new("Valem para o que chega neste nó, na ordem da lista.")
+                    .weak(),
+            );
+            let mut remove_rule = None;
+            for (rule_index, rule) in item.rules.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}. {}", rule_index + 1, rule.label()));
+                    if edit_rule(ui, item.id, rule_index, rule) {
+                        rules_changed = true;
+                    }
+                    if ui.button("Tirar").clicked() {
+                        remove_rule = Some(rule_index);
+                    }
                 });
+            }
+            if let Some(rule_index) = remove_rule {
+                item.rules.remove(rule_index);
+                rules_changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for template in RuleTemplate::ALL {
+                    if ui.button(template.label()).clicked() {
+                        item.rules.push(default_rule(template));
+                        rules_changed = true;
+                    }
+                }
             });
-        self.show_maps = open;
-        if ports_changed || rules_changed {
-            self.persist();
+            ui.horizontal(|ui| {
+                if ui.button("Recolher").clicked() {
+                    item.expanded = false;
+                    rules_changed = true;
+                }
+                if ui.button("Remover nó").clicked() {
+                    self.remove = Some(node);
+                }
+            });
         }
-        if ports_changed && self.bridge_on {
-            self.restart_bridge();
+        if ports_changed {
+            self.ports_dirty = true;
+        }
+        if rules_changed {
+            self.rules_dirty = true;
+        }
+        });
+    }
+
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<PatchNode>) {
+        let wires = current_wires(snarl);
+        let allowed = match (snarl.get_node(from.id.node), snarl.get_node(to.id.node)) {
+            (Some(source), Some(dest)) => connection_allowed(source, dest, &wires).is_ok(),
+            _ => false,
+        };
+        if allowed {
+            snarl.connect(from.id, to.id);
+            self.rules_dirty = true;
         }
     }
 
+    fn has_node_menu(&mut self, _node: &PatchNode) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        _snarl: &mut Snarl<PatchNode>,
+    ) {
+        if ui.button("Remover nó").clicked() {
+            self.remove = Some(node);
+            ui.close();
+        }
+    }
+}
+
+impl SerialMidiApp {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut apply = false;
@@ -440,14 +627,18 @@ impl SerialMidiApp {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("Porta serial");
+                ui.label("Estes valores valem para as portas seriais abertas.");
                 egui::Grid::new("serial-settings").show(ui, |ui| {
                     ui.label("Bits de dados");
                     egui::ComboBox::from_id_salt("data-bits")
                         .selected_text(self.settings.data_bits.to_string())
                         .show_ui(ui, |ui| {
                             for bits in [5, 6, 7, 8] {
-                                ui.selectable_value(&mut self.settings.data_bits, bits, bits.to_string());
+                                ui.selectable_value(
+                                    &mut self.settings.data_bits,
+                                    bits,
+                                    bits.to_string(),
+                                );
                             }
                         });
                     ui.end_row();
@@ -509,8 +700,8 @@ impl SerialMidiApp {
             });
         if apply {
             self.persist();
-            if self.bridge_on {
-                self.restart_bridge();
+            if self.routing_on {
+                self.restart_engine();
             }
             self.show_settings = false;
         } else {
@@ -524,9 +715,8 @@ impl SerialMidiApp {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("serial-midi é uma ponte gráfica entre porta serial e MIDI.");
-                ui.label("O objetivo é o mesmo de pontes como a Hairless MIDI-Serial Bridge:");
-                ui.label("fazer um Arduino ou outro dispositivo serial enviar e receber MIDI.");
+                ui.label("serial-midi liga portas seriais, MIDI, portas virtuais e RTP-MIDI.");
+                ui.label("Cada porta é um nó. Um cabo copia as mensagens de uma porta para outra.");
                 ui.label("Este programa é uma reimplementação independente em Rust e egui.");
                 ui.label("Não é o projeto original Hairless MIDI<->Serial Bridge.");
             });
@@ -534,14 +724,109 @@ impl SerialMidiApp {
     }
 }
 
-fn edit_rule(ui: &mut egui::Ui, output: usize, rule: usize, item: &mut MapRule) -> bool {
-    let id = format!("rule-{output}-{rule}");
+fn snarl_from_patch(patch: &SavedPatch) -> Snarl<PatchNode> {
+    let mut snarl = Snarl::new();
+    let mut ids = HashMap::new();
+    for saved in &patch.nodes {
+        let node_id = snarl.insert_node(egui::pos2(saved.x, saved.y), saved.node.clone());
+        ids.insert(saved.node.id, node_id);
+    }
+    for wire in &patch.wires {
+        if let (Some(from), Some(to)) = (ids.get(&wire.from), ids.get(&wire.to)) {
+            snarl.connect(
+                egui_snarl::OutPinId {
+                    node: *from,
+                    output: 0,
+                },
+                egui_snarl::InPinId {
+                    node: *to,
+                    input: 0,
+                },
+            );
+        }
+    }
+    snarl
+}
+
+fn current_wires(snarl: &Snarl<PatchNode>) -> Vec<SavedWire> {
+    let mut wires = Vec::new();
+    for (from, to) in snarl.wires() {
+        if let (Some(source), Some(dest)) = (snarl.get_node(from.node), snarl.get_node(to.node)) {
+            wires.push(SavedWire {
+                from: source.id,
+                to: dest.id,
+            });
+        }
+    }
+    wires
+}
+
+fn next_rtp_port(snarl: &Snarl<PatchNode>) -> u16 {
+    let mut port = 5004u16;
+    let used: Vec<u16> = snarl
+        .nodes()
+        .filter(|node| node.kind == NodeKind::Rtp)
+        .map(|node| node.rtp_port)
+        .collect();
+    while used.contains(&port) {
+        port = port.saturating_add(2);
+    }
+    port
+}
+
+fn short_status(node: &PatchNode) -> String {
+    match node.kind {
+        NodeKind::VirtualIn | NodeKind::VirtualOut | NodeKind::Rtp => node.name.clone(),
+        _ if node.port.is_empty() => NOT_CONNECTED.into(),
+        _ => node.port.clone(),
+    }
+}
+
+fn palette_button(ui: &mut egui::Ui, kind: NodeKind) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+    let color = match kind {
+        NodeKind::Serial => Color32::from_rgb(70, 130, 180),
+        NodeKind::MidiIn => Color32::from_rgb(70, 150, 110),
+        NodeKind::MidiOut => Color32::from_rgb(180, 120, 60),
+        NodeKind::VirtualIn => Color32::from_rgb(90, 140, 90),
+        NodeKind::VirtualOut => Color32::from_rgb(160, 110, 70),
+        NodeKind::Rtp => Color32::from_rgb(110, 90, 170),
+    };
+    ui.painter().rect_filled(rect, 6.0, color);
+    let label = match kind {
+        NodeKind::Serial => "SER",
+        NodeKind::MidiIn => "IN",
+        NodeKind::MidiOut => "OUT",
+        NodeKind::VirtualIn => "vIN",
+        NodeKind::VirtualOut => "vOUT",
+        NodeKind::Rtp => "RTP",
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        Color32::WHITE,
+    );
+    response.on_hover_text(kind.title())
+}
+
+fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> bool {
+    let id = format!("rule-{node}-{rule}");
     match item {
         MapRule::Transpose { semitones } => ui
-            .add(egui::DragValue::new(semitones).range(-12..=12).suffix(" semitons"))
+            .add(
+                egui::DragValue::new(semitones)
+                    .range(-12..=12)
+                    .suffix(" semitons"),
+            )
             .changed(),
         MapRule::Octave { octaves } => ui
-            .add(egui::DragValue::new(octaves).range(-4..=4).suffix(" oitavas"))
+            .add(
+                egui::DragValue::new(octaves)
+                    .range(-4..=4)
+                    .suffix(" oitavas"),
+            )
             .changed(),
         MapRule::BlockController { controller } => {
             let mut value = i32::from(*controller);
@@ -558,10 +843,18 @@ fn edit_rule(ui: &mut egui::Ui, output: usize, rule: usize, item: &mut MapRule) 
             let mut from_value = i32::from(*from);
             let mut to_value = i32::from(*to);
             let changed_from = ui
-                .add(egui::DragValue::new(&mut from_value).range(0..=127).prefix("de CC "))
+                .add(
+                    egui::DragValue::new(&mut from_value)
+                        .range(0..=127)
+                        .prefix("de CC "),
+                )
                 .changed();
             let changed_to = ui
-                .add(egui::DragValue::new(&mut to_value).range(0..=127).prefix("para CC "))
+                .add(
+                    egui::DragValue::new(&mut to_value)
+                        .range(0..=127)
+                        .prefix("para CC "),
+                )
                 .changed();
             *from = from_value as u8;
             *to = to_value as u8;
@@ -585,7 +878,11 @@ fn edit_rule(ui: &mut egui::Ui, output: usize, rule: usize, item: &mut MapRule) 
                 });
             let mut to_value = i32::from(*to);
             changed |= ui
-                .add(egui::DragValue::new(&mut to_value).range(1..=16).prefix("para "))
+                .add(
+                    egui::DragValue::new(&mut to_value)
+                        .range(1..=16)
+                        .prefix("para "),
+                )
                 .changed();
             *to = to_value as u8;
             changed
@@ -618,7 +915,7 @@ fn port_combo(ui: &mut egui::Ui, id: &str, current: &mut String, ports: &[String
     };
     egui::ComboBox::from_id_salt(id)
         .selected_text(selected)
-        .width(260.0)
+        .width(220.0)
         .show_ui(ui, |ui| {
             ui.selectable_value(current, String::new(), NOT_CONNECTED);
             for port in ports {
@@ -635,18 +932,6 @@ fn led(ui: &mut egui::Ui, on: bool) {
     };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 5.0, color);
-}
-
-fn lit(until: Option<Instant>) -> bool {
-    until.is_some_and(|instant| Instant::now() < instant)
-}
-
-fn empty_to_none(value: &str) -> Option<String> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
 }
 
 fn parity_label(parity: Parity) -> &'static str {

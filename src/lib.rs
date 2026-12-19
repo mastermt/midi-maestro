@@ -1,11 +1,15 @@
-//! Ponte serial ↔ MIDI.
+//! Ponte gráfica entre portas seriais, MIDI, portas virtuais e RTP-MIDI.
 //!
 //! A lógica de enquadramento MIDI fica em [`parser`] e pode ser testada sem hardware.
 
 pub mod bridge;
 pub mod describe;
+pub mod engine;
 pub mod mapping;
 pub mod parser;
+pub mod patch;
+pub mod rtp;
 pub mod settings;
+pub mod virtual_midi;
 
 pub use parser::{ParseEvent, SerialMidiParser};
