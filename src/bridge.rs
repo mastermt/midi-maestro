@@ -26,6 +26,8 @@ pub struct BridgeConfig {
     pub midi_in: Option<String>,
     pub midi_out: Option<String>,
     pub settings: Settings,
+    /// Pode ser alterado enquanto a ponte está ligada.
+    pub debug: Arc<AtomicBool>,
 }
 
 pub struct Bridge {
@@ -87,7 +89,7 @@ impl Bridge {
             let tx = tx.clone();
             let stop = stop.clone();
             let midi_out = midi_out.clone();
-            let debug = config.settings.debug;
+            let debug = config.debug.clone();
             threads.push(thread::spawn(move || {
                 serial_reader(serial_port, midi_out, tx, stop, started, debug);
             }));
@@ -99,7 +101,7 @@ impl Bridge {
                 serial.clone(),
                 tx.clone(),
                 started,
-                config.settings.debug,
+                config.debug.clone(),
             )?)
         } else {
             None
@@ -138,7 +140,7 @@ fn serial_reader(
     tx: Sender<BridgeEvent>,
     stop: Arc<AtomicBool>,
     started: Instant,
-    debug: bool,
+    debug: Arc<AtomicBool>,
 ) {
     let mut parser = SerialMidiParser::new();
     let mut buf = [0u8; 256];
@@ -157,10 +159,14 @@ fn serial_reader(
                 for event in parser.push_bytes(&buf[..count]) {
                     match event {
                         ParseEvent::Midi(message) => {
-                            if debug {
+                            if debug.load(Ordering::Relaxed) {
                                 let _ = tx.send(BridgeEvent::Debug(stamp(
                                     started,
-                                    &format!("Serial → MIDI: {}", describe_midi(&message)),
+                                    &format!(
+                                        "Serial → MIDI: {}  [{}]",
+                                        describe_midi(&message),
+                                        hex_bytes(&message)
+                                    ),
                                 )));
                             }
                             if let Some(output) = midi_out.as_ref() {
@@ -248,7 +254,7 @@ fn open_midi_in(
     serial: Option<Arc<Mutex<Box<dyn SerialPort>>>>,
     tx: Sender<BridgeEvent>,
     started: Instant,
-    debug: bool,
+    debug: Arc<AtomicBool>,
 ) -> Result<MidiInputConnection<()>, String> {
     let mut input = MidiInput::new("MIDI->Serial").map_err(|err| err.to_string())?;
     input.ignore(midir::Ignore::None);
@@ -264,10 +270,14 @@ fn open_midi_in(
             "serial-midi-in",
             move |_stamp, message, _| {
                 let _ = tx.send(BridgeEvent::MidiInActivity);
-                if debug {
+                if debug.load(Ordering::Relaxed) {
                     let _ = tx.send(BridgeEvent::Debug(stamp(
                         started,
-                        &format!("MIDI → serial: {}", describe_midi(message)),
+                        &format!(
+                            "MIDI → serial: {}  [{}]",
+                            describe_midi(message),
+                            hex_bytes(message)
+                        ),
                     )));
                 }
                 if let Some(serial) = serial.as_ref() {
@@ -312,6 +322,14 @@ pub fn list_midi_outputs() -> Result<Vec<String>, String> {
 
 fn stamp(started: Instant, message: &str) -> String {
     format!("+{:.3}  {message}", started.elapsed().as_secs_f32())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(target_os = "linux")]

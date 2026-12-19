@@ -3,6 +3,8 @@ use serial_midi::bridge::{
 };
 use serial_midi::settings::{FlowControl, Parity, Settings, BAUD_RATES};
 use eframe::egui::{self, Color32, RichText};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NOT_CONNECTED: &str = "(não conectado)";
@@ -21,13 +23,16 @@ pub struct SerialMidiApp {
     midi_in_lit_until: Option<Instant>,
     midi_out_lit_until: Option<Instant>,
     last_error: Option<String>,
+    debug_enabled: Arc<AtomicBool>,
 }
 
 impl SerialMidiApp {
     pub fn new() -> Self {
         let settings = Settings::load();
+        let debug_enabled = Arc::new(AtomicBool::new(settings.debug));
         let mut app = Self {
             settings,
+            debug_enabled,
             bridge_on: false,
             serial_ports: Vec::new(),
             midi_ins: Vec::new(),
@@ -91,11 +96,14 @@ impl SerialMidiApp {
             return;
         }
         self.log.clear();
+        self.debug_enabled
+            .store(self.settings.debug, Ordering::Relaxed);
         match Bridge::start(BridgeConfig {
             serial_port: serial,
             midi_in,
             midi_out,
             settings: self.settings.clone(),
+            debug: self.debug_enabled.clone(),
         }) {
             Ok(bridge) => self.bridge = Some(bridge),
             Err(err) => {
@@ -268,7 +276,14 @@ impl eframe::App for SerialMidiApp {
                 .checkbox(&mut self.settings.debug, "Depurar mensagens MIDI")
                 .changed()
             {
+                self.debug_enabled
+                    .store(self.settings.debug, Ordering::Relaxed);
                 self.persist();
+                if self.settings.debug {
+                    self.push_log("Depuração de mensagens MIDI ligada.".into());
+                } else {
+                    self.push_log("Depuração de mensagens MIDI desligada.".into());
+                }
             }
 
             ui.separator();
