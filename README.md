@@ -17,7 +17,7 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
   - SysEx vai até o byte `0xF7`;
   - o quadro de depuração `{0xFF, 0, 0, tamanho, texto}` do ttymidi aparece no registro e não é enviado como MIDI.
 - Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, a saída virtual é criada pelo Windows MIDI Services, no Windows 11 25H2 ou mais recente, e não depende do loopMIDI. A entrada virtual no Windows ainda pede o driver do loopMIDI (`teVirtualMIDI64.dll`). Sem esse driver, crie a porta de entrada no loopMIDI e escolha-a num nó MIDI comum.
-- Abre uma sessão RTP-MIDI: escuta convites na porta indicada e, se houver endereço, convida outro participante. A porta de dados é a porta de controle mais um. Esta sessão não envia diário de recuperação.
+- Abre uma sessão RTP-MIDI em cada nó. O primeiro nó usa as portas 5004 e 5005, e o seguinte usa o próximo par livre. O modo servidor aceita convites. O modo cliente informa o IP e a porta e usa **Conectar**. A porta de controle é par, e a de dados é a seguinte. **Aplicar** troca o par sem travar a janela. Esta sessão não envia diário de recuperação.
 - Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
 - Guarda o grafo, as portas e as preferências.
 - O menu **Arquivo** salva o mapeamento atual num arquivo JSON e abre esse arquivo em outro computador. O arquivo leva os nós, os cabos, as portas escolhidas e as alterações MIDI. O tema e as outras preferências ficam só neste computador.
@@ -87,7 +87,7 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 7. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
 8. Desligue a chave do nó serial antes de gravar outro firmware no Arduino, porque o nó ocupa a porta.
 
-Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro computador, ou informe o IP e a porta de controle do participante. No outro lado, use a mesma porta de controle e a porta seguinte para os dados.
+Num nó RTP-MIDI, escolha **Servidor** para aceitar convites, ou **Cliente**, informe o IP e a porta de controle do outro computador e clique em **Conectar**. O indicador fica amarelo enquanto espera, verde quando a sessão abre e vermelho se a porta não puder ser aberta. No outro lado, use a porta de controle e a porta seguinte para os dados.
 
 Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse monitor.
 

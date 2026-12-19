@@ -3,10 +3,10 @@
 //! Implementação própria, sem diário de recuperação. Aceita convites e também
 //! convida um participante remoto. As portas de controle e de dados são consecutivas.
 
+use std::collections::HashSet;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ const CMD_CK: u16 = 0x434B;
 const PROTOCOL: u32 = 2;
 const RTP_MIDI_PT: u8 = 0x61;
 
+/// Primeira porta de controle. A porta de dados é sempre a seguinte.
+pub const FIRST_CONTROL_PORT: u16 = 5004;
+
 #[derive(Debug, Clone)]
 pub struct RtpConfig {
     pub name: String,
@@ -27,55 +30,169 @@ pub struct RtpConfig {
     pub remote_port: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RtpStatus {
+    Stopped,
+    Listening,
+    Connecting,
+    Connected(String),
+    Error(String),
+}
+
+impl RtpStatus {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Stopped => "Parado".into(),
+            Self::Listening => "Aguardando convite".into(),
+            Self::Connecting => "Conectando".into(),
+            Self::Connected(peer) => format!("Conectado a {peer}"),
+            Self::Error(err) => err.clone(),
+        }
+    }
+}
+
+enum WorkerCommand {
+    Reconfigure(RtpConfig),
+    Shutdown,
+}
+
+/// Reserva pares de portas UDP `(controle, dados)` para os nós RTP-MIDI.
+#[derive(Debug, Default)]
+pub struct PortAllocator {
+    reserved: HashSet<u16>,
+}
+
+impl PortAllocator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reserved(&self, control_port: u16) -> bool {
+        self.reserved.contains(&control_port)
+    }
+
+    /// Próximo par livre a partir de 5004, pulando portas reservadas ou ocupadas no sistema.
+    pub fn allocate(&mut self) -> Result<u16, String> {
+        let mut port = FIRST_CONTROL_PORT;
+        while port <= 65534 {
+            if !self.reserved.contains(&port) && pair_is_free(port) {
+                self.reserved.insert(port);
+                return Ok(port);
+            }
+            port = match port.checked_add(2) {
+                Some(next) => next,
+                None => break,
+            };
+        }
+        Err("Não há um par de portas UDP livre para RTP-MIDI.".into())
+    }
+
+    /// Reserva um par escolhido. A porta de controle precisa ser par.
+    pub fn reserve(&mut self, control_port: u16) -> Result<(), String> {
+        validate_control_port(control_port)?;
+        if self.reserved.contains(&control_port) {
+            return Err(format!(
+                "A porta {control_port} já está reservada por outro nó RTP-MIDI."
+            ));
+        }
+        if !pair_is_free(control_port) {
+            return Err(format!(
+                "As portas UDP {control_port}/{} já estão em uso.",
+                control_port + 1
+            ));
+        }
+        self.reserved.insert(control_port);
+        Ok(())
+    }
+
+    /// Marca a porta de um mapeamento salvo, mesmo que o sistema ainda não a tenha liberado.
+    pub fn remember(&mut self, control_port: u16) {
+        if control_port >= 1024 && control_port % 2 == 0 {
+            self.reserved.insert(control_port);
+        }
+    }
+
+    pub fn release(&mut self, control_port: u16) {
+        self.reserved.remove(&control_port);
+    }
+}
+
+pub fn validate_control_port(port: u16) -> Result<(), String> {
+    if !(1024..=65534).contains(&port) {
+        return Err("A porta de controle precisa ficar entre 1024 e 65534.".into());
+    }
+    if port % 2 != 0 {
+        return Err("A porta de controle precisa ser par. A porta de dados é a seguinte.".into());
+    }
+    Ok(())
+}
+
+fn pair_is_free(control_port: u16) -> bool {
+    let Ok(control) = UdpSocket::bind(("0.0.0.0", control_port)) else {
+        return false;
+    };
+    let Ok(data) = UdpSocket::bind(("0.0.0.0", control_port.saturating_add(1))) else {
+        return false;
+    };
+    drop(control);
+    drop(data);
+    true
+}
+
 pub struct RtpSession {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    commands: Sender<WorkerCommand>,
     outgoing: Sender<Vec<u8>>,
+    status: Arc<Mutex<RtpStatus>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl RtpSession {
     pub fn start(
         config: RtpConfig,
         on_midi: impl Fn(Vec<u8>) + Send + 'static,
-        on_status: impl Fn(String) + Send + 'static,
+        on_status: impl Fn(RtpStatus) + Send + 'static,
     ) -> Result<Self, String> {
-        let control = bind_port(config.control_port)?;
-        let data = bind_port(config.control_port.saturating_add(1))?;
-        control
-            .set_read_timeout(Some(Duration::from_millis(40)))
-            .map_err(|err| err.to_string())?;
-        data.set_read_timeout(Some(Duration::from_millis(40)))
-            .map_err(|err| err.to_string())?;
-
         let (outgoing, outgoing_rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = stop.clone();
+        let (commands, command_rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(RtpStatus::Stopped));
+        let thread_status = status.clone();
         let thread = thread::spawn(move || {
             run_session(
                 config,
-                control,
-                data,
                 outgoing_rx,
+                command_rx,
                 on_midi,
                 on_status,
-                thread_stop,
+                thread_status,
             );
         });
         Ok(Self {
-            stop,
-            thread: Some(thread),
+            commands,
             outgoing,
+            status,
+            thread: Some(thread),
         })
     }
 
     pub fn send(&self, message: &[u8]) {
         let _ = self.outgoing.send(message.to_vec());
     }
+
+    pub fn reconfigure(&self, config: RtpConfig) {
+        let _ = self.commands.send(WorkerCommand::Reconfigure(config));
+    }
+
+    pub fn status(&self) -> RtpStatus {
+        self.status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or(RtpStatus::Stopped)
+    }
 }
 
 impl Drop for RtpSession {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.commands.send(WorkerCommand::Shutdown);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -83,9 +200,19 @@ impl Drop for RtpSession {
 }
 
 fn bind_port(port: u16) -> Result<UdpSocket, String> {
-    UdpSocket::bind(("0.0.0.0", port)).map_err(|err| {
+    let socket = UdpSocket::bind(("0.0.0.0", port)).map_err(|err| {
         format!("Não foi possível abrir a porta UDP {port}: {err}")
-    })
+    })?;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .map_err(|err| err.to_string())?;
+    Ok(socket)
+}
+
+fn open_pair(control_port: u16) -> Result<(UdpSocket, UdpSocket), String> {
+    let control = bind_port(control_port)?;
+    let data = bind_port(control_port.saturating_add(1))?;
+    Ok((control, data))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,64 +234,111 @@ struct Peer {
     invites: u8,
 }
 
+fn publish(status: &Arc<Mutex<RtpStatus>>, on_status: &impl Fn(RtpStatus), next: RtpStatus) {
+    if let Ok(mut current) = status.lock() {
+        *current = next.clone();
+    }
+    on_status(next);
+}
+
+fn invite_peer(
+    config: &RtpConfig,
+    control: &UdpSocket,
+    ssrc: u32,
+    peer: &mut Option<Peer>,
+    status: &Arc<Mutex<RtpStatus>>,
+    on_status: &impl Fn(RtpStatus),
+) {
+    if config.remote_host.trim().is_empty() {
+        publish(status, on_status, RtpStatus::Listening);
+        return;
+    }
+    match resolve_peer(&config.remote_host, config.remote_port) {
+        Ok(addr) => {
+            let token = random_u32();
+            let packet = invitation(CMD_IN, token, ssrc, &config.name);
+            let _ = control.send_to(&packet, addr);
+            *peer = Some(Peer {
+                control: addr,
+                data: SocketAddr::new(addr.ip(), addr.port().saturating_add(1)),
+                token,
+                role: Role::Initiator,
+                control_ok: false,
+                data_ok: false,
+                synced: false,
+                seq: 1,
+                last_invite: Instant::now(),
+                invites: 1,
+            });
+            publish(status, on_status, RtpStatus::Connecting);
+        }
+        Err(err) => publish(status, on_status, RtpStatus::Error(err)),
+    }
+}
+
 fn run_session(
-    config: RtpConfig,
-    control: UdpSocket,
-    data: UdpSocket,
+    mut config: RtpConfig,
     outgoing: Receiver<Vec<u8>>,
+    commands: Receiver<WorkerCommand>,
     on_midi: impl Fn(Vec<u8>),
-    on_status: impl Fn(String),
-    stop: Arc<AtomicBool>,
+    on_status: impl Fn(RtpStatus),
+    status: Arc<Mutex<RtpStatus>>,
 ) {
     let ssrc = random_u32();
     let started = Instant::now();
     let mut peer: Option<Peer> = None;
     let mut last_sync = Instant::now() - Duration::from_secs(1);
     let mut buf = [0u8; 2048];
-    on_status(format!(
-        "RTP-MIDI {} escutando nas portas {}/{}",
-        config.name,
-        config.control_port,
-        config.control_port.saturating_add(1)
-    ));
-
-    if !config.remote_host.trim().is_empty() {
-        match resolve_peer(&config.remote_host, config.remote_port) {
-            Ok(addr) => {
-                let token = random_u32();
-                let packet = invitation(CMD_IN, token, ssrc, &config.name);
-                let _ = control.send_to(&packet, addr);
-                peer = Some(Peer {
-                    control: addr,
-                    data: SocketAddr::new(addr.ip(), addr.port().saturating_add(1)),
-                    token,
-                    role: Role::Initiator,
-                    control_ok: false,
-                    data_ok: false,
-                    synced: false,
-                    seq: 1,
-                    last_invite: Instant::now(),
-                    invites: 1,
-                });
-                on_status(format!(
-                    "RTP-MIDI {} convidou {}:{}",
-                    config.name, config.remote_host, config.remote_port
-                ));
-            }
-            Err(err) => on_status(err),
+    let mut sockets = match open_pair(config.control_port) {
+        Ok(pair) => {
+            invite_peer(&config, &pair.0, ssrc, &mut peer, &status, &on_status);
+            Some(pair)
         }
-    }
+        Err(err) => {
+            publish(&status, &on_status, RtpStatus::Error(err));
+            None
+        }
+    };
 
-    while !stop.load(Ordering::SeqCst) {
+    loop {
+        match commands.try_recv() {
+            Ok(WorkerCommand::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => break,
+            Ok(WorkerCommand::Reconfigure(next)) => {
+                if let (Some((control, data)), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
+                    let packet = invitation(CMD_BY, current.token, ssrc, "");
+                    let _ = control.send_to(&packet, current.control);
+                    let _ = data.send_to(&packet, current.data);
+                }
+                peer = None;
+                sockets = None;
+                config = next;
+                match open_pair(config.control_port) {
+                    Ok(pair) => {
+                        invite_peer(&config, &pair.0, ssrc, &mut peer, &status, &on_status);
+                        sockets = Some(pair);
+                        last_sync = Instant::now() - Duration::from_secs(1);
+                    }
+                    Err(err) => publish(&status, &on_status, RtpStatus::Error(err)),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+
+        let Some((control, data)) = sockets.as_ref() else {
+            thread::sleep(Duration::from_millis(40));
+            continue;
+        };
+
         if let Ok((len, addr)) = control.recv_from(&mut buf) {
             handle_control(
                 &buf[..len],
                 addr,
-                &control,
-                &data,
+                control,
+                data,
                 ssrc,
                 &config.name,
                 &mut peer,
+                &status,
                 &on_status,
             );
         }
@@ -172,12 +346,13 @@ fn run_session(
             handle_data(
                 &buf[..len],
                 addr,
-                &data,
+                data,
                 ssrc,
                 &config.name,
                 started,
                 &mut peer,
                 &on_midi,
+                &status,
                 &on_status,
             );
         }
@@ -227,11 +402,12 @@ fn run_session(
         }
     }
 
-    if let Some(current) = peer {
+    if let (Some((control, data)), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
         let packet = invitation(CMD_BY, current.token, ssrc, "");
         let _ = control.send_to(&packet, current.control);
         let _ = data.send_to(&packet, current.data);
     }
+    publish(&status, &on_status, RtpStatus::Stopped);
 }
 
 fn handle_control(
@@ -242,7 +418,8 @@ fn handle_control(
     ssrc: u32,
     name: &str,
     peer: &mut Option<Peer>,
-    on_status: &impl Fn(String),
+    status: &Arc<Mutex<RtpStatus>>,
+    on_status: &impl Fn(RtpStatus),
 ) {
     let Some(command) = parse_command(packet) else {
         return;
@@ -268,7 +445,7 @@ fn handle_control(
                 last_invite: Instant::now(),
                 invites: 0,
             });
-            on_status(format!("RTP-MIDI aceitou convite de {addr}"));
+            publish(status, on_status, RtpStatus::Connecting);
         }
         CMD_OK => {
             if let Some(current) = peer.as_mut() {
@@ -278,14 +455,18 @@ fn handle_control(
                     let invite = invitation(CMD_IN, current.token, ssrc, name);
                     let _ = data.send_to(&invite, current.data);
                     current.last_invite = Instant::now();
-                    on_status("RTP-MIDI: convite de controle aceito".into());
+                    publish(status, on_status, RtpStatus::Connecting);
                 }
             }
         }
-        CMD_NO => on_status(format!("RTP-MIDI: convite recusado por {addr}")),
+        CMD_NO => publish(
+            status,
+            on_status,
+            RtpStatus::Error(format!("Convite recusado por {addr}")),
+        ),
         CMD_BY => {
             *peer = None;
-            on_status(format!("RTP-MIDI: sessão encerrada por {addr}"));
+            publish(status, on_status, RtpStatus::Listening);
         }
         _ => {}
     }
@@ -300,7 +481,8 @@ fn handle_data(
     started: Instant,
     peer: &mut Option<Peer>,
     on_midi: &impl Fn(Vec<u8>),
-    on_status: &impl Fn(String),
+    status: &Arc<Mutex<RtpStatus>>,
+    on_status: &impl Fn(RtpStatus),
 ) {
     if let Some(command) = parse_command(packet) {
         match command.kind {
@@ -312,7 +494,11 @@ fn handle_data(
                         current.data = addr;
                         current.data_ok = true;
                         current.token = command.token;
-                        on_status("RTP-MIDI: porta de dados aceita".into());
+                        publish(
+                            status,
+                            on_status,
+                            RtpStatus::Connected(addr.ip().to_string()),
+                        );
                     }
                 }
             }
@@ -323,13 +509,17 @@ fn handle_data(
                         current.data_ok = true;
                         let sync = sync_packet(ssrc, 0, [clock_ticks(started), 0, 0]);
                         let _ = data.send_to(&sync, addr);
-                        on_status("RTP-MIDI: sessão de dados aberta".into());
+                        publish(
+                            status,
+                            on_status,
+                            RtpStatus::Connected(addr.ip().to_string()),
+                        );
                     }
                 }
             }
             CMD_BY => {
                 *peer = None;
-                on_status("RTP-MIDI: sessão de dados encerrada".into());
+                publish(status, on_status, RtpStatus::Listening);
             }
             _ => {}
         }
@@ -604,5 +794,66 @@ mod tests {
         let parsed = parse_sync(&packet).unwrap();
         assert_eq!(parsed.count, 1);
         assert_eq!(parsed.stamps, [10, 20, 0]);
+    }
+
+    fn port_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    #[test]
+    fn first_free_pair_starts_at_5004_and_the_next_is_5006() {
+        let _guard = port_test_lock();
+        let mut ports = PortAllocator::new();
+        let first_pair_free = pair_is_free(FIRST_CONTROL_PORT);
+        let second_pair_free = pair_is_free(FIRST_CONTROL_PORT + 2);
+        let first = ports.allocate().expect("primeira porta");
+        let second = ports.allocate().expect("segunda porta");
+        assert_eq!(first % 2, 0);
+        assert_eq!(second % 2, 0);
+        assert!(second > first);
+        if first_pair_free {
+            assert_eq!(first, FIRST_CONTROL_PORT);
+            if second_pair_free {
+                assert_eq!(second, FIRST_CONTROL_PORT + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_a_port_releases_the_previous_pair() {
+        let _guard = port_test_lock();
+        let mut ports = PortAllocator::new();
+        let first = ports.allocate().expect("porta");
+        let replacement = first + 6;
+        if !pair_is_free(replacement) {
+            return;
+        }
+        ports.reserve(replacement).expect("nova porta");
+        ports.release(first);
+        assert!(!ports.reserved(first));
+        assert!(ports.reserved(replacement));
+        let reused = ports.allocate().expect("porta liberada");
+        assert_ne!(reused, replacement);
+        assert!(ports.reserved(reused));
+    }
+
+    #[test]
+    fn odd_control_ports_are_rejected() {
+        assert!(validate_control_port(5005).is_err());
+        assert!(validate_control_port(5010).is_ok());
+        assert!(validate_control_port(1023).is_err());
+    }
+
+    #[test]
+    fn a_busy_pair_is_skipped() {
+        let _guard = port_test_lock();
+        let Ok(held) = UdpSocket::bind(("0.0.0.0", FIRST_CONTROL_PORT)) else {
+            return;
+        };
+        let mut ports = PortAllocator::new();
+        let allocated = ports.allocate().expect("porta livre");
+        assert_ne!(allocated, FIRST_CONTROL_PORT);
+        drop(held);
     }
 }

@@ -3,6 +3,7 @@ use egui_snarl::ui::{PinInfo, SnarlStyle, SnarlViewer, WireStyle};
 use egui_snarl::{InPin, NodeId, OutPin, Snarl};
 use midi_maestro::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
 use midi_maestro::engine::{publish_live, Engine, EngineConfig, EngineEvent};
+use midi_maestro::rtp::{validate_control_port, PortAllocator, RtpConfig, RtpStatus};
 use midi_maestro::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
 use midi_maestro::mapping_file;
 use midi_maestro::palette_icon::{button_rgb, tintable_midi_din_svg};
@@ -49,6 +50,8 @@ pub struct SerialMidiApp {
     debug_enabled: Arc<AtomicBool>,
     ports_dirty: bool,
     graph_dirty: bool,
+    rtp_ports: PortAllocator,
+    rtp_edits: HashMap<u64, String>,
     home_monitor: Option<ScreenRect>,
     maximize_fixes: u8,
 }
@@ -110,11 +113,14 @@ impl SerialMidiApp {
             debug_enabled,
             ports_dirty: false,
             graph_dirty: false,
+            rtp_ports: PortAllocator::new(),
+            rtp_edits: HashMap::new(),
             home_monitor: None,
             maximize_fixes: 0,
         };
         app.refresh_ports();
         close_serial_nodes(&mut app.snarl);
+        app.adopt_rtp_nodes();
         app.sync_engine();
         app.push_log(
             "Clique num ícone da barra para criar um nó. Arraste de uma saída até uma entrada para ligar o cabo."
@@ -306,6 +312,9 @@ impl SerialMidiApp {
         self.settings.patch = patch;
         self.graph_dirty = false;
         self.ports_dirty = false;
+        self.rtp_ports = PortAllocator::new();
+        self.rtp_edits.clear();
+        self.adopt_rtp_nodes();
         self.persist();
         self.sync_engine();
         self.last_error = None;
@@ -415,8 +424,17 @@ impl SerialMidiApp {
             node.baud_rate = self.settings.baud_rate;
         }
         if kind == NodeKind::Rtp {
-            node.rtp_port = next_rtp_port(&self.snarl);
+            match self.rtp_ports.allocate() {
+                Ok(port) => node.rtp_port = port,
+                Err(err) => {
+                    self.push_log(err.clone());
+                    self.last_error = Some(err);
+                    return;
+                }
+            }
             node.rtp_remote_port = 5004;
+            self.rtp_edits
+                .insert(node.id, node.rtp_port.to_string());
         }
         let offset = self.snarl.nodes().count() as f32;
         self.snarl.insert_node(
@@ -533,16 +551,22 @@ impl eframe::App for SerialMidiApp {
                     .fill(ThemeColors::color(self.settings.theme.colors.panel)),
             );
 
+            let rtp_status = self.rtp_statuses();
             let mut viewer = PatchViewer {
                 serial_ports: &self.serial_ports,
                 midi_ins: &self.midi_ins,
                 midi_outs: &self.midi_outs,
                 lit_until: &self.lit_until,
                 theme: &self.settings.theme,
+                rtp_status: &rtp_status,
+                rtp_edits: &mut self.rtp_edits,
                 ports_dirty: false,
                 rules_dirty: false,
                 refresh_ports: false,
                 serial_notice: None,
+                rtp_apply: None,
+                rtp_connect: None,
+                rtp_mode: None,
                 remove: None,
             };
             self.snarl.show(&mut viewer, &style, "patch", ui);
@@ -551,8 +575,27 @@ impl eframe::App for SerialMidiApp {
             let ports_dirty = viewer.ports_dirty;
             let refresh_ports = viewer.refresh_ports;
             let serial_notice = viewer.serial_notice.take();
+            let rtp_apply = viewer.rtp_apply;
+            let rtp_connect = viewer.rtp_connect;
+            let rtp_mode = viewer.rtp_mode;
             drop(viewer);
+            if let Some(node_id) = rtp_apply {
+                self.apply_rtp_port(node_id);
+            }
+            if let Some(node_id) = rtp_mode {
+                self.reconfigure_rtp_node(node_id);
+                self.graph_dirty = true;
+            }
+            if let Some(node_id) = rtp_connect {
+                self.connect_rtp(node_id);
+            }
             if let Some(node_id) = remove {
+                if let Some(node) = self.snarl.get_node(node_id) {
+                    if node.kind == NodeKind::Rtp {
+                        self.rtp_ports.release(node.rtp_port);
+                        self.rtp_edits.remove(&node.id);
+                    }
+                }
                 self.snarl.remove_node(node_id);
                 self.ports_dirty = true;
             }
@@ -620,10 +663,15 @@ struct PatchViewer<'a> {
     midi_outs: &'a [String],
     lit_until: &'a HashMap<u64, Instant>,
     theme: &'a ThemeSettings,
+    rtp_status: &'a HashMap<u64, RtpStatus>,
+    rtp_edits: &'a mut HashMap<u64, String>,
     ports_dirty: bool,
     rules_dirty: bool,
     refresh_ports: bool,
     serial_notice: Option<String>,
+    rtp_apply: Option<NodeId>,
+    rtp_connect: Option<NodeId>,
+    rtp_mode: Option<NodeId>,
     remove: Option<NodeId>,
 }
 
@@ -719,7 +767,11 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                 }
                 ui.horizontal(|ui| {
                     if let Some(item) = snarl.get_node(node) {
-                        ui.label(RichText::new(short_status(item)).weak());
+                        if item.kind == NodeKind::Rtp {
+                            rtp_status_label(ui, self.rtp_status.get(&item.id));
+                        } else {
+                            ui.label(RichText::new(short_status(item)).weak());
+                        }
                     }
                     if ui
                         .button("⚙")
@@ -772,32 +824,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                     ui.label(virtual_output_help());
                 }
                 NodeKind::Rtp => {
-                    ui.label("Porta local de controle (a de dados é a seguinte)");
-                    let mut port = i32::from(item.rtp_port);
-                    if ui
-                        .add(egui::DragValue::new(&mut port).range(1024..=65534))
-                        .changed()
-                    {
-                        item.rtp_port = port as u16;
-                        ports_changed = true;
-                    }
-                    ui.label("Convidar participante (opcional)");
-                    if ui.text_edit_singleline(&mut item.rtp_host).changed() {
-                        ports_changed = true;
-                    }
-                    let mut remote = i32::from(item.rtp_remote_port);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut remote)
-                                .range(1024..=65534)
-                                .prefix("porta remota "),
-                        )
-                        .changed()
-                    {
-                        item.rtp_remote_port = remote as u16;
-                        ports_changed = true;
-                    }
-                    ui.label("Deixe o endereço vazio para só aceitar convites.");
+                    self.rtp_controls(ui, node, item);
                 }
             }
             if item.kind == NodeKind::Serial {
@@ -1118,6 +1145,57 @@ fn default_mapping_path() -> String {
 }
 
 impl PatchViewer<'_> {
+    fn rtp_controls(&mut self, ui: &mut egui::Ui, node: NodeId, item: &mut PatchNode) {
+        rtp_status_label(ui, self.rtp_status.get(&item.id));
+        ui.horizontal(|ui| {
+            ui.label("Modo");
+            let mut client = item.rtp_client;
+            ui.selectable_value(&mut client, false, "Servidor");
+            ui.selectable_value(&mut client, true, "Cliente");
+            if client != item.rtp_client {
+                item.rtp_client = client;
+                self.rtp_mode = Some(node);
+            }
+        });
+        ui.label("Porta local de controle");
+        let edit = self
+            .rtp_edits
+            .entry(item.id)
+            .or_insert_with(|| item.rtp_port.to_string());
+        let response = ui.text_edit_singleline(edit);
+        let data_port = edit
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(item.rtp_port)
+            .saturating_add(1);
+        ui.label(format!("Dados: {data_port}"));
+        let apply = ui.button("Aplicar").clicked()
+            || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+        if apply {
+            self.rtp_apply = Some(node);
+        }
+        if item.rtp_client {
+            ui.label("IP remoto");
+            ui.text_edit_singleline(&mut item.rtp_host);
+            let mut remote = i32::from(item.rtp_remote_port);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut remote)
+                        .range(1024..=65534)
+                        .prefix("porta remota "),
+                )
+                .changed()
+            {
+                item.rtp_remote_port = remote as u16;
+            }
+            if ui.button("Conectar").clicked() {
+                self.rtp_connect = Some(node);
+            }
+        } else {
+            ui.label("O servidor aceita o convite de outro computador.");
+        }
+    }
+
     fn serial_controls(&mut self, node: NodeId, ui: &mut egui::Ui, snarl: &mut Snarl<PatchNode>) {
         ui.horizontal(|ui| {
             let mut open = snarl.get_node(node).is_some_and(|item| item.serial_open);
@@ -1159,6 +1237,137 @@ fn close_serial_nodes(snarl: &mut Snarl<PatchNode>) {
             }
         }
     }
+}
+
+impl SerialMidiApp {
+    fn adopt_rtp_nodes(&mut self) {
+        let ids: Vec<NodeId> = self.snarl.node_ids().map(|(id, _)| id).collect();
+        for id in ids {
+            let Some(node) = self.snarl.get_node_mut(id) else {
+                continue;
+            };
+            if node.kind != NodeKind::Rtp {
+                continue;
+            }
+            if !node.rtp_host.trim().is_empty() {
+                node.rtp_client = true;
+            }
+            self.rtp_ports.remember(node.rtp_port);
+            self.rtp_edits.insert(node.id, node.rtp_port.to_string());
+        }
+    }
+
+    fn rtp_statuses(&self) -> HashMap<u64, RtpStatus> {
+        let mut statuses = HashMap::new();
+        let Some(engine) = self.engine.as_ref() else {
+            return statuses;
+        };
+        for node in self.snarl.nodes() {
+            if node.kind == NodeKind::Rtp {
+                if let Some(status) = engine.rtp_status(node.id) {
+                    statuses.insert(node.id, status);
+                }
+            }
+        }
+        statuses
+    }
+
+    fn apply_rtp_port(&mut self, node_id: NodeId) {
+        let Some(node) = self.snarl.get_node(node_id) else {
+            return;
+        };
+        let node_key = node.id;
+        let current = node.rtp_port;
+        let text = self
+            .rtp_edits
+            .get(&node_key)
+            .cloned()
+            .unwrap_or_else(|| current.to_string());
+        let port = match text.trim().parse::<u16>() {
+            Ok(port) => port,
+            Err(_) => {
+                self.rtp_notice("A porta de controle precisa ser um número.");
+                return;
+            }
+        };
+        if let Err(err) = validate_control_port(port) {
+            self.rtp_notice(&err);
+            return;
+        }
+        if port != current {
+            if let Err(err) = self.rtp_ports.reserve(port) {
+                self.rtp_notice(&err);
+                return;
+            }
+            self.rtp_ports.release(current);
+            if let Some(node) = self.snarl.get_node_mut(node_id) {
+                node.rtp_port = port;
+            }
+        }
+        self.rtp_edits.insert(node_key, port.to_string());
+        self.reconfigure_rtp_node(node_id);
+        self.last_error = None;
+        self.graph_dirty = true;
+    }
+
+    fn connect_rtp(&mut self, node_id: NodeId) {
+        let Some(node) = self.snarl.get_node(node_id) else {
+            return;
+        };
+        if node.rtp_client && node.rtp_host.trim().is_empty() {
+            self.rtp_notice("Informe o IP remoto antes de conectar.");
+            return;
+        }
+        self.reconfigure_rtp_node(node_id);
+        self.last_error = None;
+        self.graph_dirty = true;
+    }
+
+    fn reconfigure_rtp_node(&mut self, node_id: NodeId) {
+        let Some(node) = self.snarl.get_node(node_id).cloned() else {
+            return;
+        };
+        let config = RtpConfig {
+            name: node.name.clone(),
+            control_port: node.rtp_port,
+            remote_host: if node.rtp_invites() {
+                node.rtp_host.clone()
+            } else {
+                String::new()
+            },
+            remote_port: node.rtp_remote_port,
+        };
+        let reconfigured = self
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.reconfigure_rtp(node.id, config));
+        if !reconfigured {
+            self.ports_dirty = true;
+        }
+        self.settings.patch = self.snapshot_patch();
+        publish_live(&self.live, &self.settings.patch);
+        self.persist();
+    }
+
+    fn rtp_notice(&mut self, message: &str) {
+        self.last_error = Some(message.to_string());
+        self.push_log(message.to_string());
+    }
+}
+
+fn rtp_status_label(ui: &mut egui::Ui, status: Option<&RtpStatus>) {
+    let status = status.cloned().unwrap_or(RtpStatus::Stopped);
+    let color = match &status {
+        RtpStatus::Connected(_) => Color32::from_rgb(46, 168, 92),
+        RtpStatus::Listening | RtpStatus::Connecting => Color32::from_rgb(214, 168, 48),
+        RtpStatus::Error(_) => Color32::from_rgb(196, 72, 64),
+        RtpStatus::Stopped => Color32::from_rgb(140, 140, 140),
+    };
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 4.0, color);
+        ui.label(status.label());
+    });
 }
 
 fn engine_needed(patch: &SavedPatch) -> bool {
@@ -1209,22 +1418,10 @@ fn current_wires(snarl: &Snarl<PatchNode>) -> Vec<SavedWire> {
     wires
 }
 
-fn next_rtp_port(snarl: &Snarl<PatchNode>) -> u16 {
-    let mut port = 5004u16;
-    let used: Vec<u16> = snarl
-        .nodes()
-        .filter(|node| node.kind == NodeKind::Rtp)
-        .map(|node| node.rtp_port)
-        .collect();
-    while used.contains(&port) {
-        port = port.saturating_add(2);
-    }
-    port
-}
-
 fn short_status(node: &PatchNode) -> String {
     match node.kind {
-        NodeKind::VirtualIn | NodeKind::VirtualOut | NodeKind::Rtp => node.name.clone(),
+        NodeKind::VirtualIn | NodeKind::VirtualOut => node.name.clone(),
+        NodeKind::Rtp => format!("{} · {}/{}", node.name, node.rtp_port, node.rtp_port.saturating_add(1)),
         _ if node.port.is_empty() => NOT_CONNECTED.into(),
         _ => node.port.clone(),
     }

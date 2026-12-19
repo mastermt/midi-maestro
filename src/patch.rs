@@ -74,6 +74,9 @@ pub struct PatchNode {
     pub rtp_port: u16,
     #[serde(default = "default_rtp_port")]
     pub rtp_remote_port: u16,
+    /// Cliente convida o endereço remoto. Servidor só aceita convites.
+    #[serde(default)]
+    pub rtp_client: bool,
 }
 
 fn default_baud() -> u32 {
@@ -104,7 +107,13 @@ impl PatchNode {
             rtp_host: String::new(),
             rtp_port: 5004,
             rtp_remote_port: 5004,
+            rtp_client: false,
         }
+    }
+
+    /// O modo cliente só convida quando há um endereço.
+    pub fn rtp_invites(&self) -> bool {
+        self.rtp_client && !self.rtp_host.trim().is_empty()
     }
 }
 
