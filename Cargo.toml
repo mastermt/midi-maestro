@@ -1,0 +1,23 @@
+[package]
+name = "serial-midi"
+version = "0.1.0"
+edition = "2021"
+description = "Ponte gráfica entre porta serial e MIDI"
+license = "MIT"
+publish = false
+rust-version = "1.95"
+
+[dependencies]
+directories = "6"
+eframe = "0.38.1"
+midir = "0.11.2"
+serialport = "4.10.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "serial-midi"
+path = "src/main.rs"
