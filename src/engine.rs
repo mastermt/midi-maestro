@@ -1,0 +1,388 @@
+//! Abre as portas do grafo e copia cada mensagem pelos cabos.
+
+use crate::bridge::{list_midi_inputs, list_midi_outputs, open_serial};
+use crate::describe::describe_midi;
+use crate::parser::{ParseEvent, SerialMidiParser};
+use crate::patch::{route_message, NodeKind, SavedPatch};
+use crate::rtp::{RtpConfig, RtpSession};
+use crate::settings::Settings;
+use crate::virtual_midi::{open_virtual_input, open_virtual_output, VirtualOut};
+use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use serialport::SerialPort;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    Status(String),
+    Debug(String),
+    Activity(u64),
+}
+
+pub struct EngineConfig {
+    pub patch: SavedPatch,
+    pub settings: Settings,
+    pub debug: Arc<AtomicBool>,
+    pub live: Arc<Mutex<SavedPatch>>,
+}
+
+pub struct Engine {
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+    _inputs: Vec<MidiInputConnection<()>>,
+    _virtual_ins: Vec<crate::virtual_midi::VirtualIn>,
+    events: Receiver<EngineEvent>,
+}
+
+enum Sink {
+    Midi(MidiOutputConnection),
+    Virtual(VirtualOut),
+    Serial(Arc<Mutex<Box<dyn SerialPort>>>),
+    Rtp(Arc<RtpSession>),
+}
+
+impl Engine {
+    pub fn start(config: EngineConfig) -> Result<Self, String> {
+        let (events_tx, events_rx) = mpsc::channel();
+        let (midi_tx, midi_rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let mut inputs = Vec::new();
+        let mut virtual_ins = Vec::new();
+        let mut rtp_sessions = Vec::new();
+        let mut sinks: HashMap<u64, Sink> = HashMap::new();
+        let mut threads = Vec::new();
+        let mut serial_ports: HashMap<u64, Arc<Mutex<Box<dyn SerialPort>>>> = HashMap::new();
+
+        for saved in &config.patch.nodes {
+            let node = &saved.node;
+            match node.kind {
+                NodeKind::Serial => {
+                    if node.port.is_empty() {
+                        continue;
+                    }
+                    let mut settings = config.settings.clone();
+                    settings.baud_rate = node.baud_rate;
+                    match open_serial(&node.port, &settings) {
+                        Ok(port) => {
+                            let port = Arc::new(Mutex::new(port));
+                            serial_ports.insert(node.id, port.clone());
+                            sinks.insert(node.id, Sink::Serial(port.clone()));
+                            let _ = events_tx.send(EngineEvent::Status(format!(
+                                "Serial aberta: {} a {} baud",
+                                node.port, node.baud_rate
+                            )));
+                            #[cfg(target_os = "linux")]
+                            {
+                                let _ = crate::bridge::set_linux_low_latency(&node.port, true);
+                            }
+                            let reader_port = port;
+                            let reader_tx = midi_tx.clone();
+                            let reader_events = events_tx.clone();
+                            let reader_stop = stop.clone();
+                            let node_id = node.id;
+                            let debug = config.debug.clone();
+                            threads.push(thread::spawn(move || {
+                                read_serial(
+                                    node_id,
+                                    reader_port,
+                                    reader_tx,
+                                    reader_events,
+                                    reader_stop,
+                                    started,
+                                    debug,
+                                );
+                            }));
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
+                    }
+                }
+                NodeKind::MidiIn => {
+                    if node.port.is_empty() {
+                        continue;
+                    }
+                    match open_midi_input(&node.port, node.id, midi_tx.clone(), events_tx.clone()) {
+                        Ok(connection) => {
+                            inputs.push(connection);
+                            let _ = events_tx.send(EngineEvent::Status(format!(
+                                "Entrada MIDI aberta: {}",
+                                node.port
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
+                    }
+                }
+                NodeKind::MidiOut => {
+                    if node.port.is_empty() {
+                        continue;
+                    }
+                    match open_midi_output(&node.port) {
+                        Ok(connection) => {
+                            sinks.insert(node.id, Sink::Midi(connection));
+                            let _ = events_tx.send(EngineEvent::Status(format!(
+                                "Saída MIDI aberta: {}",
+                                node.port
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
+                    }
+                }
+                NodeKind::VirtualIn => {
+                    let node_id = node.id;
+                    let tx = midi_tx.clone();
+                    let events = events_tx.clone();
+                    match open_virtual_input(&node.name, move |message| {
+                        let _ = events.send(EngineEvent::Activity(node_id));
+                        let _ = tx.send((node_id, message.to_vec()));
+                    }) {
+                        Ok(connection) => {
+                            virtual_ins.push(connection);
+                            let _ = events_tx.send(EngineEvent::Status(format!(
+                                "Entrada virtual criada: {}",
+                                node.name
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
+                    }
+                }
+                NodeKind::VirtualOut => match open_virtual_output(&node.name) {
+                    Ok(connection) => {
+                        sinks.insert(node.id, Sink::Virtual(connection));
+                        let _ = events_tx.send(EngineEvent::Status(format!(
+                            "Saída virtual criada: {}",
+                            node.name
+                        )));
+                    }
+                    Err(err) => {
+                        let _ = events_tx.send(EngineEvent::Status(err));
+                    }
+                },
+                NodeKind::Rtp => {
+                    let node_id = node.id;
+                    let tx = midi_tx.clone();
+                    let events = events_tx.clone();
+                    let status_events = events_tx.clone();
+                    match RtpSession::start(
+                        RtpConfig {
+                            name: node.name.clone(),
+                            control_port: node.rtp_port,
+                            remote_host: node.rtp_host.clone(),
+                            remote_port: node.rtp_remote_port,
+                        },
+                        move |message| {
+                            let _ = events.send(EngineEvent::Activity(node_id));
+                            let _ = tx.send((node_id, message));
+                        },
+                        move |line| {
+                            let _ = status_events.send(EngineEvent::Status(line));
+                        },
+                    ) {
+                        Ok(session) => {
+                            let session = Arc::new(session);
+                            sinks.insert(node.id, Sink::Rtp(session.clone()));
+                            rtp_sessions.push(session);
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
+                    }
+                }
+            }
+        }
+
+        let router_stop = stop.clone();
+        let live = config.live.clone();
+        let debug = config.debug.clone();
+        let router_events = events_tx.clone();
+        threads.push(thread::spawn(move || {
+            while !router_stop.load(Ordering::SeqCst) {
+                match midi_rx.recv_timeout(Duration::from_millis(30)) {
+                    Ok((from, message)) => {
+                        let patch = live.lock().map(|patch| patch.clone()).unwrap_or_default();
+                        if debug.load(Ordering::Relaxed) {
+                            let _ = router_events.send(EngineEvent::Debug(format!(
+                                "nó {from}: {}  [{}]",
+                                describe_midi(&message),
+                                hex_bytes(&message)
+                            )));
+                        }
+                        for (dest, mapped) in route_message(from, &message, &patch) {
+                            if let Some(sink) = sinks.get_mut(&dest) {
+                                if deliver(sink, &mapped) {
+                                    let _ = router_events.send(EngineEvent::Activity(dest));
+                                    if debug.load(Ordering::Relaxed) && mapped != message {
+                                        let _ = router_events.send(EngineEvent::Debug(format!(
+                                            "nó {dest}: {}  [{}]",
+                                            describe_midi(&mapped),
+                                            hex_bytes(&mapped)
+                                        )));
+                                    }
+                                }
+                            }
+                        }
+                        let _ = router_events.send(EngineEvent::Activity(from));
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }));
+
+        let _ = (list_midi_inputs, list_midi_outputs, serial_ports, rtp_sessions);
+
+        Ok(Self {
+            stop,
+            threads,
+            _inputs: inputs,
+            _virtual_ins: virtual_ins,
+            events: events_rx,
+        })
+    }
+
+    pub fn poll(&self) -> Vec<EngineEvent> {
+        self.events.try_iter().collect()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn deliver(sink: &mut Sink, message: &[u8]) -> bool {
+    match sink {
+        Sink::Midi(connection) => connection.send(message).is_ok(),
+        Sink::Virtual(connection) => connection.send(message).is_ok(),
+        Sink::Serial(port) => {
+            if let Ok(mut port) = port.lock() {
+                port.write_all(message).is_ok() && port.flush().is_ok()
+            } else {
+                false
+            }
+        }
+        Sink::Rtp(session) => {
+            session.send(message);
+            true
+        }
+    }
+}
+
+fn read_serial(
+    node_id: u64,
+    serial: Arc<Mutex<Box<dyn SerialPort>>>,
+    midi_tx: Sender<(u64, Vec<u8>)>,
+    events: Sender<EngineEvent>,
+    stop: Arc<AtomicBool>,
+    started: Instant,
+    debug: Arc<AtomicBool>,
+) {
+    let mut parser = SerialMidiParser::new();
+    let mut buf = [0u8; 256];
+    while !stop.load(Ordering::SeqCst) {
+        let read = {
+            let mut port = match serial.lock() {
+                Ok(port) => port,
+                Err(_) => break,
+            };
+            port.read(&mut buf)
+        };
+        match read {
+            Ok(0) => thread::sleep(Duration::from_millis(2)),
+            Ok(count) => {
+                let _ = events.send(EngineEvent::Activity(node_id));
+                for event in parser.push_bytes(&buf[..count]) {
+                    match event {
+                        ParseEvent::Midi(message) => {
+                            let _ = midi_tx.send((node_id, message));
+                        }
+                        ParseEvent::DebugText(text) => {
+                            let _ = events.send(EngineEvent::Status(format!("Serial diz: {text}")));
+                        }
+                        ParseEvent::Warning(text) => {
+                            let _ = events.send(EngineEvent::Status(text));
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(err) => {
+                let _ = events.send(EngineEvent::Status(format!("Erro de leitura serial: {err}")));
+                break;
+            }
+        }
+    }
+    let _ = (started, debug);
+}
+
+fn open_midi_input(
+    name: &str,
+    node_id: u64,
+    midi_tx: Sender<(u64, Vec<u8>)>,
+    events: Sender<EngineEvent>,
+) -> Result<MidiInputConnection<()>, String> {
+    let mut input = MidiInput::new("serial-midi-in").map_err(|err| err.to_string())?;
+    input.ignore(midir::Ignore::None);
+    let port = input
+        .ports()
+        .into_iter()
+        .find(|port| input.port_name(port).ok().as_deref() == Some(name))
+        .ok_or_else(|| format!("Porta MIDI de entrada não encontrada: {name}"))?;
+    input
+        .connect(
+            &port,
+            "serial-midi-in",
+            move |_stamp, message, _| {
+                let _ = events.send(EngineEvent::Activity(node_id));
+                let _ = midi_tx.send((node_id, message.to_vec()));
+            },
+            (),
+        )
+        .map_err(|err| err.to_string())
+}
+
+fn open_midi_output(name: &str) -> Result<MidiOutputConnection, String> {
+    let output = MidiOutput::new("serial-midi-out").map_err(|err| err.to_string())?;
+    let port = output
+        .ports()
+        .into_iter()
+        .find(|port| output.port_name(port).ok().as_deref() == Some(name))
+        .ok_or_else(|| format!("Porta MIDI de saída não encontrada: {name}"))?;
+    output
+        .connect(&port, "serial-midi-out")
+        .map_err(|err| err.to_string())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Mantém regras e cabos visíveis para o roteador enquanto a interface edita o grafo.
+pub fn publish_live(live: &Arc<Mutex<SavedPatch>>, patch: &SavedPatch) {
+    if let Ok(mut slot) = live.lock() {
+        *slot = patch.clone();
+    }
+}

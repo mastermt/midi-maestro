@@ -1,25 +1,27 @@
 # Ponte Serial MIDI
 
-Aplicativo de desktop que liga uma porta serial a portas MIDI. Serve para dispositivos como Arduinos enviarem e receberem MIDI pela serial.
+Aplicativo de desktop que liga portas seriais, portas MIDI, portas MIDI virtuais e RTP-MIDI. Serve para dispositivos como Arduinos enviarem e receberem MIDI, e para copiar essas mensagens de uma porta para várias outras.
 
 Esta é uma reimplementação independente em Rust e [egui](https://github.com/emilk/egui). Ela segue o propósito da [Hairless MIDI<->Serial Bridge](https://github.com/projectgus/hairless-midiserial), de Angus Gratton, mas **não é esse projeto** e não reutiliza o código Qt/C++ original. O original está arquivado e é distribuído sob a GNU LGPL 2.1 ou posterior.
 
 ## O que o programa faz
 
-- Lista portas seriais e permite abrir ou fechar a porta.
-- Escolhe a taxa em baud. O padrão é 115200, 8 bits, sem paridade, 1 bit de parada e sem controle de fluxo.
-- Escolhe uma porta MIDI de entrada e até 16 portas de saída.
-- Em cada saída, uma lista de regras pode ser combinada: transpor notas em até 12 semitons, deslocar oitavas, deixar de copiar um controle como o sustain, trocar o número de um controle, trocar o canal ou bloquear um tipo de mensagem.
-- Encaminha nos dois sentidos:
+- Mostra cada porta como um nó num quadro. Uma barra flutuante cria nós de serial, entrada MIDI, saída MIDI, entrada virtual, saída virtual e RTP-MIDI.
+- Liga uma saída a uma entrada com um cabo. A mensagem que sai de um nó é copiada para todos os nós ligados a ele.
+- Aceita várias entradas e várias saídas ao mesmo tempo.
+- O botão de configuração amplia o nó e mostra a porta, a taxa serial ou o endereço de rede, além da lista de alterações MIDI já existente: transpor notas em até 12 semitons, deslocar oitavas, deixar de copiar um controle como o sustain, trocar o número de um controle, trocar o canal ou bloquear um tipo de mensagem.
+- As regras do nó de destino valem para o que chega nele, na ordem da lista.
+- Encaminha a serial nos dois sentidos:
   - bytes da serial são montados em mensagens MIDI, inclusive com status corrente;
   - mensagens de tempo real (`0xF8`–`0xFE`) seguem na hora, mesmo no meio de outra mensagem;
   - SysEx vai até o byte `0xF7`;
-  - o quadro de depuração `{0xFF, 0, 0, tamanho, texto}` do ttymidi aparece no registro e não é enviado como MIDI;
-  - mensagens MIDI recebidas são escritas de volta na serial.
+  - o quadro de depuração `{0xFF, 0, 0, tamanho, texto}` do ttymidi aparece no registro e não é enviado como MIDI.
+- Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, cria essas portas quando o driver do loopMIDI (`teVirtualMIDI64.dll`) já está instalado. Sem esse driver, crie a porta no loopMIDI e escolha-a num nó MIDI comum.
+- Abre uma sessão RTP-MIDI: escuta convites na porta indicada e, se houver endereço, convida outro participante. A porta de dados é a porta de controle mais um. Esta sessão não envia diário de recuperação.
 - Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
-- Guarda a última seleção de portas, a configuração serial e as preferências de depuração.
+- Guarda o grafo, as portas e as preferências.
 
-No Linux, ao abrir a serial, o programa tenta ativar o modo de baixa latência do driver, no mesmo espírito da ponte original.
+O padrão da serial continua 115200, 8 bits, sem paridade, 1 bit de parada e sem controle de fluxo. No Linux, ao abrir a serial, o programa tenta ativar o modo de baixa latência do driver.
 
 ## Como compilar e executar
 
@@ -43,6 +45,8 @@ sudo usermod -aG dialout "$USER"
 ```
 
 Saia e entre de novo na sessão depois desse comando.
+
+As portas virtuais usam o sequenciador ALSA.
 
 ### Compilar
 
@@ -73,17 +77,17 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/serial-midi.exe`.
 
 ## Uso
 
-1. Conecte o dispositivo serial.
-2. Escolha a porta serial, a taxa em baud e as portas MIDI.
-3. Marque **Ponte serial ↔ MIDI ligada**, ou use **Abrir**.
-4. No software de música, selecione as portas MIDI correspondentes.
-5. Os indicadores piscam quando há tráfego serial ou MIDI.
+1. Na barra flutuante, clique no ícone da porta que quer criar.
+2. Clique no ícone de configuração do nó, escolha a porta e, se quiser, acrescente alterações MIDI.
+3. Arraste do pino de saída de um nó até o pino de entrada de outro. O cabo copia as mensagens.
+4. Marque **Ligado** na barra para abrir as portas.
+5. Os indicadores do nó piscam quando há tráfego.
 6. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
-7. Use **Fechar** antes de gravar outro firmware no Arduino, porque a ponte ocupa a porta serial.
+7. Desmarque **Ligado** antes de gravar outro firmware no Arduino, porque o nó serial ocupa a porta.
 
-No Windows, use uma porta MIDI virtual, como a criada pelo loopMIDI, se o outro programa não expuser uma porta própria.
+Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro computador, ou informe o IP e a porta de controle do participante. No outro lado, use a mesma porta de controle e a porta seguinte para os dados.
 
-As preferências ficam em um arquivo `settings.json` no diretório de configuração do usuário.
+As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do usuário.
 
 ## Licença
 

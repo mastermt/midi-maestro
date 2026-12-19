@@ -230,7 +230,7 @@ fn serial_reader(
     }
 }
 
-fn open_serial(name: &str, settings: &Settings) -> Result<Box<dyn SerialPort>, String> {
+pub(crate) fn open_serial(name: &str, settings: &Settings) -> Result<Box<dyn SerialPort>, String> {
     let data_bits = match settings.data_bits {
         5 => DataBits::Five,
         6 => DataBits::Six,
@@ -434,7 +434,7 @@ struct SerialStruct {
 }
 
 #[cfg(target_os = "linux")]
-fn set_linux_low_latency(port_name: &str, enable: bool) -> Result<bool, String> {
+pub(crate) fn set_linux_low_latency(port_name: &str, enable: bool) -> Result<bool, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
