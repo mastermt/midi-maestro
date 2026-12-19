@@ -14,6 +14,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "MIDI Maestro",
         options,
-        Box::new(|_cc| Ok(Box::new(SerialMidiApp::new()))),
+        Box::new(|cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            Ok(Box::new(SerialMidiApp::new()))
+        }),
     )
 }

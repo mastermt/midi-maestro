@@ -7,6 +7,7 @@ pub mod describe;
 pub mod engine;
 pub mod mapping;
 pub mod parser;
+pub mod palette_icon;
 pub mod patch;
 pub mod rtp;
 pub mod settings;
