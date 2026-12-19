@@ -10,6 +10,7 @@ pub mod parser;
 pub mod patch;
 pub mod rtp;
 pub mod settings;
+pub mod theme;
 pub mod virtual_midi;
 pub mod window_place;
 
