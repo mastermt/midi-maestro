@@ -255,7 +255,8 @@ fn bind_v6(port: u16) -> Option<UdpSocket> {
 #[cfg(windows)]
 fn ignore_udp_connreset(socket: &UdpSocket) {
     use std::os::windows::io::AsRawSocket;
-    const SIO_UDP_CONNRESET: u32 = 0x980C_000C;
+    // _WSAIOW(IOC_VENDOR, 12): IOC_IN | IOC_VENDOR | 12.
+    const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
     #[link(name = "ws2_32")]
     extern "system" {
         fn WSAIoctl(
@@ -299,11 +300,15 @@ struct BoundSockets {
 
 impl BoundSockets {
     fn send_control(&self, packet: &[u8], addr: SocketAddr) {
-        let _ = socket_for(addr, &self.control4, self.control6.as_ref()).send_to(packet, addr);
+        if let Some(socket) = socket_for(addr, &self.control4, self.control6.as_ref()) {
+            let _ = socket.send_to(packet, addr);
+        }
     }
 
     fn send_data(&self, packet: &[u8], addr: SocketAddr) {
-        let _ = socket_for(addr, &self.data4, self.data6.as_ref()).send_to(packet, addr);
+        if let Some(socket) = socket_for(addr, &self.data4, self.data6.as_ref()) {
+            let _ = socket.send_to(packet, addr);
+        }
     }
 
     fn recv_control(&self, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
@@ -319,11 +324,11 @@ fn socket_for<'a>(
     addr: SocketAddr,
     ipv4: &'a UdpSocket,
     ipv6: Option<&'a UdpSocket>,
-) -> &'a UdpSocket {
+) -> Option<&'a UdpSocket> {
     if addr.is_ipv4() {
-        ipv4
+        Some(ipv4)
     } else {
-        ipv6.unwrap_or(ipv4)
+        ipv6
     }
 }
 
@@ -341,11 +346,20 @@ fn recv_any(
 fn open_pair(control_port: u16) -> Result<BoundSockets, String> {
     let control4 = bind_port(control_port)?;
     let data4 = bind_port(control_port.saturating_add(1))?;
+    // As duas portas IPv6 precisam abrir juntas. Só a de controle não basta
+    // para o convite de dados.
+    let control6 = bind_v6(control_port);
+    let data6 = bind_v6(control_port.saturating_add(1));
+    let (control6, data6) = if control6.is_some() && data6.is_some() {
+        (control6, data6)
+    } else {
+        (None, None)
+    };
     Ok(BoundSockets {
         control4,
         data4,
-        control6: bind_v6(control_port),
-        data6: bind_v6(control_port.saturating_add(1)),
+        control6,
+        data6,
     })
 }
 
@@ -927,7 +941,7 @@ fn resolve_peer(host: &str, port: u16, sockets: &BoundSockets) -> Result<SocketA
     if let Some(addr) = addrs.iter().copied().find(|addr| addr.is_ipv4()) {
         return Ok(addr);
     }
-    if sockets.control6.is_some() {
+    if sockets.control6.is_some() && sockets.data6.is_some() {
         if let Some(addr) = addrs.into_iter().find(|addr| addr.is_ipv6()) {
             return Ok(addr);
         }
@@ -1153,5 +1167,37 @@ mod tests {
             matches!(status, RtpStatus::Error(_)),
             "depois das tentativas o cliente ainda mostra {status:?}"
         );
+    }
+
+    #[test]
+    fn ipv6_peer_needs_both_control_and_data_sockets() {
+        let _guard = port_test_lock();
+        let port = free_session_pair(5800);
+        let mut sockets = open_pair(port).expect("par local");
+        if sockets.control6.is_none() || sockets.data6.is_none() {
+            return;
+        }
+        let resolved = resolve_peer("::1", port, &sockets).expect("IPv6 com as duas portas");
+        assert!(resolved.is_ipv6());
+
+        sockets.data6 = None;
+        let err = resolve_peer("::1", port, &sockets).expect_err("IPv6 sem a porta de dados");
+        assert!(err.contains("IPv6"), "{err}");
+    }
+
+    #[test]
+    fn ipv6_stays_closed_when_the_data_port_cannot_bind() {
+        let _guard = port_test_lock();
+        let port = free_session_pair(5820);
+        let Ok(held) = bind_udp(
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.saturating_add(1))),
+            true,
+        ) else {
+            return;
+        };
+        let sockets = open_pair(port).expect("par local");
+        assert!(sockets.control6.is_none());
+        assert!(sockets.data6.is_none());
+        drop(held);
     }
 }
