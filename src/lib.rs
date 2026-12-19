@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod describe;
 pub mod engine;
 pub mod mapping;
+pub mod mapping_file;
 pub mod parser;
 pub mod palette_icon;
 pub mod patch;

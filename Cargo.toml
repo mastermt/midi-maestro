@@ -1,6 +1,6 @@
 [package]
 name = "midi-maestro"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Mesa gráfica para ligar portas MIDI, seriais, virtuais e RTP-MIDI"
 license = "MIT"
@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 egui-snarl = { version = "0.13.0", features = ["serde"] }
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
+rfd = "0.18.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
