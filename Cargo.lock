@@ -1970,6 +1970,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "midi-maestro"
+version = "0.4.0"
+dependencies = [
+ "directories",
+ "eframe",
+ "egui-snarl",
+ "libc",
+ "midir",
+ "serde",
+ "serde_json",
+ "serialport",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "midir"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3071,21 +3086,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "serial-midi"
-version = "0.3.0"
-dependencies = [
- "directories",
- "eframe",
- "egui-snarl",
- "libc",
- "midir",
- "serde",
- "serde_json",
- "serialport",
- "windows-sys 0.59.0",
 ]
 
 [[package]]

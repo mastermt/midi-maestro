@@ -1,6 +1,6 @@
-# Ponte Serial MIDI
+# MIDI Maestro
 
-Aplicativo de desktop que liga portas seriais, portas MIDI, portas MIDI virtuais e RTP-MIDI. Serve para dispositivos como Arduinos enviarem e receberem MIDI, e para copiar essas mensagens de uma porta para várias outras.
+Aplicativo de desktop que liga portas seriais, portas MIDI, portas MIDI virtuais e RTP-MIDI. Serve para copiar mensagens de uma porta para várias outras, com alterações MIDI em cada destino. Também atende dispositivos como Arduinos que enviam e recebem MIDI pela serial.
 
 Esta é uma reimplementação independente em Rust e [egui](https://github.com/emilk/egui). Ela segue o propósito da [Hairless MIDI<->Serial Bridge](https://github.com/projectgus/hairless-midiserial), de Angus Gratton, mas **não é esse projeto** e não reutiliza o código Qt/C++ original. O original está arquivado e é distribuído sob a GNU LGPL 2.1 ou posterior.
 
@@ -63,7 +63,7 @@ cargo run --release
 
 ### Windows
 
-O executável de 64 bits fica na release do repositório, no arquivo `serial-midi.exe` ou no zip `serial-midi-windows-x64.zip`. Não é preciso instalar o Rust para abrir o programa.
+O executável de 64 bits fica na release do repositório, no arquivo `midi-maestro.exe` ou no zip `midi-maestro-windows-x64.zip`. Não é preciso instalar o Rust para abrir o programa.
 
 Para gerar o executável a partir do Linux:
 
@@ -73,7 +73,7 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-O arquivo gerado é `target/x86_64-pc-windows-gnu/release/serial-midi.exe`.
+O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 
 ## Uso
 
@@ -87,7 +87,7 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/serial-midi.exe`.
 
 Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro computador, ou informe o IP e a porta de controle do participante. No outro lado, use a mesma porta de controle e a porta seguinte para os dados.
 
-As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do usuário.
+As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do MIDI Maestro. Se já existir um arquivo da versão anterior, chamada serial-midi, ele é lido na primeira abertura.
 
 ## Licença
 

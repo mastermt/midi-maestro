@@ -1,14 +1,14 @@
 use eframe::egui::{self, Color32, RichText};
 use egui_snarl::ui::{PinInfo, SnarlStyle, SnarlViewer, WireStyle};
 use egui_snarl::{InPin, NodeId, OutPin, Snarl};
-use serial_midi::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
-use serial_midi::engine::{publish_live, Engine, EngineConfig, EngineEvent};
-use serial_midi::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
-use serial_midi::patch::{
+use midi_maestro::bridge::{list_midi_inputs, list_midi_outputs, list_serial_ports};
+use midi_maestro::engine::{publish_live, Engine, EngineConfig, EngineEvent};
+use midi_maestro::mapping::{default_rule, MapRule, RuleTemplate, VoiceKind};
+use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
-use serial_midi::settings::{FlowControl, Parity, Settings, BAUD_RATES};
-use serial_midi::virtual_midi::{virtual_port_help, virtual_ports_available};
+use midi_maestro::settings::{FlowControl, Parity, Settings, BAUD_RATES};
+use midi_maestro::virtual_midi::{virtual_port_help, virtual_ports_available};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -305,7 +305,7 @@ impl eframe::App for SerialMidiApp {
             }
         });
 
-        egui::Area::new(egui::Id::unique("serial-midi-palette"))
+        egui::Area::new(egui::Id::unique("midi-maestro-palette"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 36.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -715,7 +715,7 @@ impl SerialMidiApp {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("serial-midi liga portas seriais, MIDI, portas virtuais e RTP-MIDI.");
+                ui.label("MIDI Maestro liga portas seriais, MIDI, portas virtuais e RTP-MIDI.");
                 ui.label("Cada porta é um nó. Um cabo copia as mensagens de uma porta para outra.");
                 ui.label("Este programa é uma reimplementação independente em Rust e egui.");
                 ui.label("Não é o projeto original Hairless MIDI<->Serial Bridge.");

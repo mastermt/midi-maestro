@@ -1,4 +1,4 @@
-//! Ponte gráfica entre portas seriais, MIDI, portas virtuais e RTP-MIDI.
+//! MIDI Maestro: mesa gráfica entre portas seriais, MIDI, portas virtuais e RTP-MIDI.
 //!
 //! A lógica de enquadramento MIDI fica em [`parser`] e pode ser testada sem hardware.
 

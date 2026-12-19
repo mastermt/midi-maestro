@@ -340,7 +340,7 @@ fn open_midi_input(
     midi_tx: Sender<(u64, Vec<u8>)>,
     events: Sender<EngineEvent>,
 ) -> Result<MidiInputConnection<()>, String> {
-    let mut input = MidiInput::new("serial-midi-in").map_err(|err| err.to_string())?;
+    let mut input = MidiInput::new("midi-maestro-in").map_err(|err| err.to_string())?;
     input.ignore(midir::Ignore::None);
     let port = input
         .ports()
@@ -350,7 +350,7 @@ fn open_midi_input(
     input
         .connect(
             &port,
-            "serial-midi-in",
+            "midi-maestro-in",
             move |_stamp, message, _| {
                 let _ = events.send(EngineEvent::Activity(node_id));
                 let _ = midi_tx.send((node_id, message.to_vec()));
@@ -361,14 +361,14 @@ fn open_midi_input(
 }
 
 fn open_midi_output(name: &str) -> Result<MidiOutputConnection, String> {
-    let output = MidiOutput::new("serial-midi-out").map_err(|err| err.to_string())?;
+    let output = MidiOutput::new("midi-maestro-out").map_err(|err| err.to_string())?;
     let port = output
         .ports()
         .into_iter()
         .find(|port| output.port_name(port).ok().as_deref() == Some(name))
         .ok_or_else(|| format!("Porta MIDI de saída não encontrada: {name}"))?;
     output
-        .connect(&port, "serial-midi-out")
+        .connect(&port, "midi-maestro-out")
         .map_err(|err| err.to_string())
 }
 
