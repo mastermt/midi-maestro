@@ -63,6 +63,9 @@ pub struct PatchNode {
     pub baud_rate: u32,
     #[serde(default)]
     pub expanded: bool,
+    /// Abre a porta deste nó serial. Os outros tipos de nó ignoram este campo.
+    #[serde(default)]
+    pub serial_open: bool,
     #[serde(default)]
     pub rules: Vec<MapRule>,
     #[serde(default)]
@@ -96,6 +99,7 @@ impl PatchNode {
             port: String::new(),
             baud_rate: 115_200,
             expanded: false,
+            serial_open: false,
             rules: Vec::new(),
             rtp_host: String::new(),
             rtp_port: 5004,
@@ -245,6 +249,17 @@ mod tests {
             vec![(2, vec![0x90, 62, 90])]
         );
         assert!(route_message(1, &[0xB0, 64, 127], &patch).is_empty());
+    }
+
+    #[test]
+    fn a_serial_node_starts_with_the_port_closed() {
+        let node = PatchNode::new(1, NodeKind::Serial, 1);
+        assert!(!node.serial_open);
+        let loaded: PatchNode = serde_json::from_str(
+            r#"{"id":1,"kind":"serial","name":"Serial 1","port":"COM3","baud_rate":115200}"#,
+        )
+        .unwrap();
+        assert!(!loaded.serial_open);
     }
 
     #[test]
