@@ -115,6 +115,17 @@ impl PortAllocator {
     pub fn release(&mut self, control_port: u16) {
         self.reserved.remove(&control_port);
     }
+
+    /// Coloca um nó salvo numa porta par. A porta par anterior só é usada
+    /// quando nenhum outro nó já ficou com esse par.
+    pub fn place_saved_port(&mut self, saved: u16) -> u16 {
+        let preferred = saved_control_port(saved);
+        if validate_control_port(preferred).is_ok() && !self.reserved.contains(&preferred) {
+            self.reserved.insert(preferred);
+            return preferred;
+        }
+        self.allocate().unwrap_or(preferred)
+    }
 }
 
 /// Porta de controle salva por uma versão que aceitava número ímpar.
@@ -864,6 +875,18 @@ mod tests {
         assert_eq!(saved_control_port(5005), 5004);
         assert_eq!(saved_control_port(5004), 5004);
         assert_eq!(saved_control_port(0), 0);
+    }
+
+    #[test]
+    fn an_odd_saved_port_does_not_take_a_pair_already_kept() {
+        let _guard = port_test_lock();
+        let mut ports = PortAllocator::new();
+        assert_eq!(ports.place_saved_port(5004), 5004);
+        let moved = ports.place_saved_port(5005);
+        assert_ne!(moved, 5004);
+        assert_eq!(moved % 2, 0);
+        assert!(ports.reserved(5004));
+        assert!(ports.reserved(moved));
     }
 
     #[test]

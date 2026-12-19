@@ -1241,17 +1241,20 @@ fn close_serial_nodes(snarl: &mut Snarl<PatchNode>) {
 
 impl SerialMidiApp {
     fn adopt_rtp_nodes(&mut self) {
-        let ids: Vec<NodeId> = self.snarl.node_ids().map(|(id, _)| id).collect();
-        for id in ids {
-            let Some(node) = self.snarl.get_node_mut(id) else {
-                continue;
-            };
-            if node.kind != NodeKind::Rtp {
-                continue;
+        let mut rtp: Vec<(NodeId, u64, u16)> = self
+            .snarl
+            .node_ids()
+            .filter_map(|(id, node)| {
+                (node.kind == NodeKind::Rtp).then_some((id, node.id, node.rtp_port))
+            })
+            .collect();
+        rtp.sort_by_key(|(_, node_id, port)| (port % 2, *node_id));
+        for (id, node_key, saved) in rtp {
+            let port = self.rtp_ports.place_saved_port(saved);
+            if let Some(node) = self.snarl.get_node_mut(id) {
+                node.rtp_port = port;
             }
-            node.rtp_port = midi_maestro::rtp::saved_control_port(node.rtp_port);
-            self.rtp_ports.remember(node.rtp_port);
-            self.rtp_edits.insert(node.id, node.rtp_port.to_string());
+            self.rtp_edits.insert(node_key, port.to_string());
         }
     }
 

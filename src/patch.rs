@@ -117,7 +117,6 @@ impl PatchNode {
     }
 
     /// Mapeamento antigo não gravava o modo: endereço preenchido era cliente.
-    /// Porta ímpar vira a porta par do mesmo par.
     fn adopt_saved_rtp(&mut self, legacy_mode: bool) {
         if self.kind != NodeKind::Rtp {
             return;
@@ -125,7 +124,6 @@ impl PatchNode {
         if legacy_mode && !self.rtp_host.trim().is_empty() {
             self.rtp_client = true;
         }
-        self.rtp_port = crate::rtp::saved_control_port(self.rtp_port);
     }
 }
 
@@ -338,7 +336,7 @@ mod tests {
         )
         .unwrap();
         assert!(loaded.rtp_client);
-        assert_eq!(loaded.rtp_port, 5004);
+        assert_eq!(loaded.rtp_port, 5005);
     }
 
     #[test]
