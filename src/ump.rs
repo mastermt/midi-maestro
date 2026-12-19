@@ -69,7 +69,7 @@ fn data_byte_count(status: u8) -> Option<usize> {
         0xC0..=0xDF => Some(1),
         0xF1 | 0xF3 => Some(1),
         0xF2 => Some(2),
-        0xF6 | 0xF8 | 0xFA | 0xFB | 0xFC | 0xFE => Some(0),
+        0xF6 | 0xF8 | 0xFA | 0xFB | 0xFC | 0xFE | 0xFF => Some(0),
         _ => None,
     }
 }
@@ -137,6 +137,7 @@ mod tests {
             vec![Ump::one(0x20C3_0C00)]
         );
         assert_eq!(midi1_to_ump(&[0xF8]).unwrap(), vec![Ump::one(0x10F8_0000)]);
+        assert_eq!(midi1_to_ump(&[0xFF]).unwrap(), vec![Ump::one(0x10FF_0000)]);
     }
 
     #[test]
