@@ -6,7 +6,9 @@ use crate::parser::{ParseEvent, SerialMidiParser};
 use crate::patch::{route_message, NodeKind, SavedPatch};
 use crate::rtp::{RtpConfig, RtpSession};
 use crate::settings::Settings;
-use crate::virtual_midi::{open_virtual_input, open_virtual_output, VirtualOut};
+use crate::virtual_midi::{
+    open_virtual_input, open_virtual_output, prepare_virtual_output_thread, VirtualOut,
+};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use serialport::SerialPort;
 use std::collections::HashMap;
@@ -56,6 +58,8 @@ impl Engine {
         let mut virtual_ins = Vec::new();
         let mut rtp_sessions = Vec::new();
         let mut sinks: HashMap<u64, Sink> = HashMap::new();
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut pending_virtual_outs: Vec<(u64, String)> = Vec::new();
         let mut threads = Vec::new();
         let mut serial_ports: HashMap<u64, Arc<Mutex<Box<dyn SerialPort>>>> = HashMap::new();
 
@@ -158,18 +162,24 @@ impl Engine {
                         }
                     }
                 }
-                NodeKind::VirtualOut => match open_virtual_output(&node.name) {
-                    Ok(connection) => {
-                        sinks.insert(node.id, Sink::Virtual(connection));
-                        let _ = events_tx.send(EngineEvent::Status(format!(
-                            "Saída virtual criada: {}",
-                            node.name
-                        )));
+                NodeKind::VirtualOut => {
+                    // No Windows a porta WinRT precisa nascer na mesma thread que envia.
+                    #[cfg(windows)]
+                    pending_virtual_outs.push((node.id, node.name.clone()));
+                    #[cfg(not(windows))]
+                    match open_virtual_output(&node.name) {
+                        Ok(connection) => {
+                            sinks.insert(node.id, Sink::Virtual(connection));
+                            let _ = events_tx.send(EngineEvent::Status(format!(
+                                "Saída virtual criada: {}",
+                                node.name
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(EngineEvent::Status(err));
+                        }
                     }
-                    Err(err) => {
-                        let _ = events_tx.send(EngineEvent::Status(err));
-                    }
-                },
+                }
                 NodeKind::Rtp => {
                     let node_id = node.id;
                     let tx = midi_tx.clone();
@@ -208,6 +218,26 @@ impl Engine {
         let debug = config.debug.clone();
         let router_events = events_tx.clone();
         threads.push(thread::spawn(move || {
+            #[cfg(windows)]
+            if let Err(err) = prepare_virtual_output_thread() {
+                let _ = router_events.send(EngineEvent::Status(err));
+            }
+            #[cfg(windows)]
+            for (id, name) in pending_virtual_outs {
+                match open_virtual_output(&name) {
+                    Ok(connection) => {
+                        sinks.insert(id, Sink::Virtual(connection));
+                        let _ = router_events.send(EngineEvent::Status(format!(
+                            "Saída virtual criada: {name}"
+                        )));
+                    }
+                    Err(err) => {
+                        let _ = router_events.send(EngineEvent::Status(err));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = (&pending_virtual_outs, prepare_virtual_output_thread);
             while !router_stop.load(Ordering::SeqCst) {
                 match midi_rx.recv_timeout(Duration::from_millis(30)) {
                     Ok((from, message)) => {

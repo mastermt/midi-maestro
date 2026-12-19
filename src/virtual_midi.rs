@@ -6,6 +6,18 @@
 
 use midir::{MidiInputConnection, MidiOutputConnection};
 
+/// Prepara a thread que envia e fecha a saída virtual no Windows.
+pub fn prepare_virtual_output_thread() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_midi_out::prepare_thread()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 pub fn virtual_ports_available() -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -124,7 +136,7 @@ pub fn open_virtual_output(name: &str) -> Result<VirtualOut, String> {
             Ok(port) => Ok(VirtualOut::Loopback(port)),
             Err(service_error) => match windows_driver::open_output(name) {
                 Ok(port) => Ok(VirtualOut::Driver(port)),
-                Err(_) => Err(service_error),
+                Err(driver_error) => Err(format!("{service_error} {driver_error}")),
             },
         }
     }

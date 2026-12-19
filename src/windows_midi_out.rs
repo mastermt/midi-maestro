@@ -16,7 +16,7 @@ use windows_core::HSTRING;
 use windows_sys::Win32::System::Com::CoInitializeEx;
 
 const MINIMUM_WINDOWS_BUILD: u32 = 26200;
-const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const COINIT_MULTITHREADED: u32 = 0x0;
 const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
 const WINMM_NAME_LIMIT: usize = 31;
 
@@ -65,6 +65,11 @@ pub fn service_available() -> bool {
     prepare().is_ok()
 }
 
+/// O envio e o fechamento da porta acontecem na thread do roteador.
+pub fn prepare_thread() -> Result<(), String> {
+    ensure_com()
+}
+
 pub fn open_output(name: &str) -> Result<LoopbackOut, String> {
     prepare()?;
     let visible = winmm_name(name);
@@ -79,9 +84,25 @@ pub fn open_output(name: &str) -> Result<LoopbackOut, String> {
     let response = MidiLoopbackManager::CreateTransientLoopback(&config)
         .map_err(|err| format!("o Windows MIDI Services recusou a saída virtual: {err}"))?
         .ok_or_else(|| "o Windows MIDI Services não criou a saída virtual".to_string())?;
+    let association = config.AssociationId();
     if !response.Success() {
+        remove_loopback(association);
         return Err("o Windows MIDI Services não criou a saída virtual".into());
     }
+    match connect_loopback(&response, association, &visible) {
+        Ok(port) => Ok(port),
+        Err(err) => {
+            remove_loopback(association);
+            Err(err)
+        }
+    }
+}
+
+fn connect_loopback(
+    response: &crate::midi2_bindings::Windows::Devices::Midi2::Transports::Loopback::MidiLoopbackCreationResponse,
+    association: windows_core::GUID,
+    visible: &str,
+) -> Result<LoopbackOut, String> {
     let entry = response
         .CreatedLoopbackEntry()
         .ok_or_else(|| "a saída virtual foi criada sem as duas pontas".to_string())?;
@@ -93,20 +114,26 @@ pub fn open_output(name: &str) -> Result<LoopbackOut, String> {
         .ok_or_else(|| "o Windows MIDI Services recusou a sessão".to_string())?;
     let connection = session
         .CreateEndpointConnection(&host_end.EndpointDeviceId())
-        .ok_or_else(|| "não foi possível ligar a saída virtual".to_string())?;
+        .ok_or_else(|| {
+            let _ = session.Close();
+            "não foi possível ligar a saída virtual".to_string()
+        })?;
     if !connection.Open() {
         session.DisconnectEndpointConnection(connection.ConnectionId());
-        if let Ok(removal) = MidiLoopbackRemovalConfig::CreateInstance(config.AssociationId()) {
-            let _ = MidiLoopbackManager::RemoveTransientLoopback(&removal);
-        }
         let _ = session.Close();
         return Err(format!("não foi possível abrir a saída virtual {visible}"));
     }
     Ok(LoopbackOut {
         session,
         connection,
-        association: config.AssociationId(),
+        association,
     })
+}
+
+fn remove_loopback(association: windows_core::GUID) {
+    if let Ok(removal) = MidiLoopbackRemovalConfig::CreateInstance(association) {
+        let _ = MidiLoopbackManager::RemoveTransientLoopback(&removal);
+    }
 }
 
 fn prepare() -> Result<(), String> {
@@ -139,7 +166,7 @@ fn prepare() -> Result<(), String> {
 }
 
 fn ensure_com() -> Result<(), String> {
-    let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+    let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED) };
     if result >= 0 || result == RPC_E_CHANGED_MODE {
         Ok(())
     } else {
