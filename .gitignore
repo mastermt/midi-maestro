@@ -2,3 +2,7 @@
 **/*.rs.bk
 .idea
 .vscode
+issue-implementer/node_modules
+issue-implementer/.agent-serve
+issue-implementer/.env
+issue-implementer/.env.local
