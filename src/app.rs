@@ -980,12 +980,16 @@ fn short_status(node: &PatchNode) -> String {
 fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(44.0, 52.0), egui::Sense::click());
     let radius = f32::from(theme.button_style.corner_radius());
-    let face = if response.hovered() {
-        ThemeColors::color(theme.colors.accent)
-    } else {
-        ThemeColors::color(theme.colors.button)
-    };
+    let face = ThemeColors::color(theme.colors.button);
     ui.painter().rect_filled(rect, radius, face);
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(2.0, ThemeColors::color(theme.colors.accent)),
+            egui::StrokeKind::Inside,
+        );
+    }
     let [r, g, b] = button_rgb(kind);
     let icon = egui::Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + 18.0),
@@ -1007,7 +1011,7 @@ fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> e
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(10.0),
-        ThemeColors::color(theme.colors.text),
+        ThemeColors::color(theme.colors.button_text),
     );
     response.on_hover_text(kind.title())
 }
