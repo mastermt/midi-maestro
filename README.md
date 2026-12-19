@@ -87,6 +87,8 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 
 Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro computador, ou informe o IP e a porta de controle do participante. No outro lado, use a mesma porta de controle e a porta seguinte para os dados.
 
+Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse monitor.
+
 As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do MIDI Maestro. Se já existir um arquivo da versão anterior, chamada serial-midi, ele é lido na primeira abertura.
 
 ## Licença
