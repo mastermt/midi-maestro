@@ -16,7 +16,7 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
   - mensagens de tempo real (`0xF8`–`0xFE`) seguem na hora, mesmo no meio de outra mensagem;
   - SysEx vai até o byte `0xF7`;
   - o quadro de depuração `{0xFF, 0, 0, tamanho, texto}` do ttymidi aparece no registro e não é enviado como MIDI.
-- Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, cria essas portas quando o driver do loopMIDI (`teVirtualMIDI64.dll`) já está instalado. Sem esse driver, crie a porta no loopMIDI e escolha-a num nó MIDI comum.
+- Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, a saída virtual é criada pelo Windows MIDI Services, no Windows 11 25H2 ou mais recente, e não depende do loopMIDI. A entrada virtual no Windows ainda pede o driver do loopMIDI (`teVirtualMIDI64.dll`). Sem esse driver, crie a porta de entrada no loopMIDI e escolha-a num nó MIDI comum.
 - Abre uma sessão RTP-MIDI: escuta convites na porta indicada e, se houver endereço, convida outro participante. A porta de dados é a porta de controle mais um. Esta sessão não envia diário de recuperação.
 - Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
 - Guarda o grafo, as portas e as preferências.
