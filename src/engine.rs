@@ -4,7 +4,7 @@ use crate::bridge::{list_midi_inputs, list_midi_outputs, open_serial};
 use crate::describe::describe_midi;
 use crate::parser::{ParseEvent, SerialMidiParser};
 use crate::patch::{route_message, NodeKind, SavedPatch};
-use crate::rtp::{RtpConfig, RtpSession};
+use crate::rtp::{RtpConfig, RtpSession, RtpStatus};
 use crate::settings::Settings;
 use crate::virtual_midi::{
     open_virtual_input, open_virtual_output, prepare_virtual_output_thread, VirtualOut,
@@ -39,6 +39,7 @@ pub struct Engine {
     _inputs: Vec<MidiInputConnection<()>>,
     _virtual_ins: Vec<crate::virtual_midi::VirtualIn>,
     events: Receiver<EngineEvent>,
+    rtp: HashMap<u64, Arc<RtpSession>>,
 }
 
 enum Sink {
@@ -56,7 +57,7 @@ impl Engine {
         let started = Instant::now();
         let mut inputs = Vec::new();
         let mut virtual_ins = Vec::new();
-        let mut rtp_sessions = Vec::new();
+        let mut rtp = HashMap::new();
         let mut sinks: HashMap<u64, Sink> = HashMap::new();
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut pending_virtual_outs: Vec<(u64, String)> = Vec::new();
@@ -185,25 +186,33 @@ impl Engine {
                     let tx = midi_tx.clone();
                     let events = events_tx.clone();
                     let status_events = events_tx.clone();
+                    let remote_host = if node.rtp_invites() {
+                        node.rtp_host.clone()
+                    } else {
+                        String::new()
+                    };
                     match RtpSession::start(
                         RtpConfig {
                             name: node.name.clone(),
                             control_port: node.rtp_port,
-                            remote_host: node.rtp_host.clone(),
+                            remote_host,
                             remote_port: node.rtp_remote_port,
                         },
                         move |message| {
                             let _ = events.send(EngineEvent::Activity(node_id));
                             let _ = tx.send((node_id, message));
                         },
-                        move |line| {
-                            let _ = status_events.send(EngineEvent::Status(line));
+                        move |status| {
+                            let _ = status_events.send(EngineEvent::Status(format!(
+                                "RTP-MIDI {node_id}: {}",
+                                status.label()
+                            )));
                         },
                     ) {
                         Ok(session) => {
                             let session = Arc::new(session);
                             sinks.insert(node.id, Sink::Rtp(session.clone()));
-                            rtp_sessions.push(session);
+                            rtp.insert(node.id, session);
                         }
                         Err(err) => {
                             let _ = events_tx.send(EngineEvent::Status(err));
@@ -271,7 +280,7 @@ impl Engine {
             }
         }));
 
-        let _ = (list_midi_inputs, list_midi_outputs, serial_ports, rtp_sessions);
+        let _ = (list_midi_inputs, list_midi_outputs, serial_ports);
 
         Ok(Self {
             stop,
@@ -279,11 +288,24 @@ impl Engine {
             _inputs: inputs,
             _virtual_ins: virtual_ins,
             events: events_rx,
+            rtp,
         })
     }
 
     pub fn poll(&self) -> Vec<EngineEvent> {
         self.events.try_iter().collect()
+    }
+
+    pub fn rtp_status(&self, id: u64) -> Option<RtpStatus> {
+        self.rtp.get(&id).map(|session| session.status())
+    }
+
+    pub fn reconfigure_rtp(&self, id: u64, config: RtpConfig) -> bool {
+        let Some(session) = self.rtp.get(&id) else {
+            return false;
+        };
+        session.reconfigure(config);
+        true
     }
 }
 
