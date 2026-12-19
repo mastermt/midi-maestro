@@ -65,7 +65,7 @@ pub fn open_virtual_input(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use midir::ext::VirtualInput;
-        let mut input = midir::MidiInput::new("serial-midi-virtual-in").map_err(|err| err.to_string())?;
+        let mut input = midir::MidiInput::new("midi-maestro-virtual-in").map_err(|err| err.to_string())?;
         input.ignore(midir::Ignore::None);
         let mut callback = callback;
         let connection = input
@@ -93,7 +93,7 @@ pub fn open_virtual_output(name: &str) -> Result<VirtualOut, String> {
     {
         use midir::ext::VirtualOutput;
         let output =
-            midir::MidiOutput::new("serial-midi-virtual-out").map_err(|err| err.to_string())?;
+            midir::MidiOutput::new("midi-maestro-virtual-out").map_err(|err| err.to_string())?;
         let connection = output
             .create_virtual(name)
             .map_err(|err| err.to_string())?;

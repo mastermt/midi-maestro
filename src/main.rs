@@ -12,7 +12,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Ponte Serial MIDI",
+        "MIDI Maestro",
         options,
         Box::new(|_cc| Ok(Box::new(SerialMidiApp::new()))),
     )

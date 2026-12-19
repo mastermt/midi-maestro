@@ -66,10 +66,10 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let Some(path) = settings_path() else {
-            return Self::default();
-        };
-        let Ok(text) = fs::read_to_string(path) else {
+        let text = settings_path()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .or_else(|| legacy_settings_path().and_then(|path| fs::read_to_string(path).ok()));
+        let Some(text) = text else {
             return Self::default();
         };
         let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
@@ -189,6 +189,11 @@ impl Settings {
 }
 
 pub fn settings_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("br", "midi-maestro", "midi-maestro")
+        .map(|dirs| dirs.config_dir().join("settings.json"))
+}
+
+fn legacy_settings_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("br", "serial-midi", "serial-midi")
         .map(|dirs| dirs.config_dir().join("settings.json"))
 }

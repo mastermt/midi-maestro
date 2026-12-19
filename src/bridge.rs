@@ -271,7 +271,7 @@ fn open_midi_out(name: &str) -> Result<MidiOutputConnection, String> {
         .find(|port| output.port_name(port).ok().as_deref() == Some(name))
         .ok_or_else(|| format!("Porta MIDI de saída não encontrada: {name}"))?;
     output
-        .connect(&port, "serial-midi-out")
+        .connect(&port, "midi-maestro-out")
         .map_err(|err| err.to_string())
 }
 
@@ -293,7 +293,7 @@ fn open_midi_in(
     input
         .connect(
             &port,
-            "serial-midi-in",
+            "midi-maestro-in",
             move |_stamp, message, _| {
                 let _ = tx.send(BridgeEvent::MidiInActivity);
                 if debug.load(Ordering::Relaxed) {
@@ -329,7 +329,7 @@ pub fn list_serial_ports() -> Vec<String> {
 }
 
 pub fn list_midi_inputs() -> Result<Vec<String>, String> {
-    let input = MidiInput::new("serial-midi-scan-in").map_err(|err| err.to_string())?;
+    let input = MidiInput::new("midi-maestro-scan-in").map_err(|err| err.to_string())?;
     Ok(input
         .ports()
         .iter()
@@ -338,7 +338,7 @@ pub fn list_midi_inputs() -> Result<Vec<String>, String> {
 }
 
 pub fn list_midi_outputs() -> Result<Vec<String>, String> {
-    let output = MidiOutput::new("serial-midi-scan-out").map_err(|err| err.to_string())?;
+    let output = MidiOutput::new("midi-maestro-scan-out").map_err(|err| err.to_string())?;
     Ok(output
         .ports()
         .iter()

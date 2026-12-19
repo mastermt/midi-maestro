@@ -84,8 +84,8 @@ fn default_rtp_port() -> u16 {
 impl PatchNode {
     pub fn new(id: u64, kind: NodeKind, index: usize) -> Self {
         let name = match kind {
-            NodeKind::VirtualIn => format!("Serial MIDI In {index}"),
-            NodeKind::VirtualOut => format!("Serial MIDI Out {index}"),
+            NodeKind::VirtualIn => format!("MIDI Maestro In {index}"),
+            NodeKind::VirtualOut => format!("MIDI Maestro Out {index}"),
             NodeKind::Rtp => format!("RTP-MIDI {index}"),
             other => format!("{} {index}", other.title()),
         };
