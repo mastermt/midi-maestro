@@ -8,6 +8,10 @@ use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
 use midi_maestro::settings::{FlowControl, Parity, Settings, BAUD_RATES};
+use midi_maestro::window_place::{
+    fill_monitor, maximize_on_monitor, maximized_placement_is_wrong, monitor_for_window,
+    monitor_work_areas, window_rect, ScreenRect,
+};
 use midi_maestro::virtual_midi::{virtual_port_help, virtual_ports_available};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,9 +37,40 @@ pub struct SerialMidiApp {
     debug_enabled: Arc<AtomicBool>,
     ports_dirty: bool,
     graph_dirty: bool,
+    home_monitor: Option<ScreenRect>,
+    maximize_fixes: u8,
 }
 
 impl SerialMidiApp {
+    fn keep_maximize_on_one_monitor(&mut self, frame: &eframe::Frame) {
+        let Some(window) = frame.winit_window() else {
+            return;
+        };
+        let monitors = monitor_work_areas(window);
+        let Some(rect) = window_rect(window) else {
+            return;
+        };
+        if !window.is_maximized() {
+            self.home_monitor = monitor_for_window(rect, &monitors);
+            self.maximize_fixes = 0;
+            return;
+        }
+        if !maximized_placement_is_wrong(rect, &monitors, self.home_monitor) {
+            self.maximize_fixes = 0;
+            return;
+        }
+        let Some(home) = self.home_monitor.or_else(|| monitor_for_window(rect, &monitors)) else {
+            return;
+        };
+        if self.maximize_fixes == 0 {
+            self.maximize_fixes = 1;
+            maximize_on_monitor(window, home);
+        } else {
+            fill_monitor(window, home);
+        }
+        window.request_redraw();
+    }
+
     pub fn new() -> Self {
         let mut settings = Settings::load();
         settings.normalize_outputs();
@@ -60,6 +95,8 @@ impl SerialMidiApp {
             debug_enabled,
             ports_dirty: false,
             graph_dirty: false,
+            home_monitor: None,
+            maximize_fixes: 0,
         };
         app.refresh_ports();
         app.push_log(
@@ -217,8 +254,9 @@ impl SerialMidiApp {
 }
 
 impl eframe::App for SerialMidiApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_engine();
+        self.keep_maximize_on_one_monitor(frame);
         if self.engine.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }

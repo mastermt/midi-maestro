@@ -10,6 +10,8 @@ rust-version = "1.95"
 [dependencies]
 directories = "6"
 eframe = "0.37.0"
+raw-window-handle = "0.6"
+winit = "=0.30.13"
 midir = "0.11.2"
 serialport = "4.10.1"
 serde = { version = "1", features = ["derive"] }
@@ -24,4 +26,4 @@ name = "midi-maestro"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
