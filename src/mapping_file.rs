@@ -44,9 +44,11 @@ pub fn decode(text: &str) -> Result<SavedPatch, String> {
             ));
         }
         file.patch
-    } else {
+    } else if is_bare_patch(&value) {
         serde_json::from_value(value)
             .map_err(|err| format!("o arquivo não contém um mapeamento: {err}"))?
+    } else {
+        return Err("este arquivo não é um mapeamento do MIDI Maestro".into());
     };
     prepare(patch)
 }
@@ -79,6 +81,13 @@ pub fn with_json_extension(path: &Path) -> std::path::PathBuf {
         owned.set_extension("json");
         owned
     }
+}
+
+fn is_bare_patch(value: &serde_json::Value) -> bool {
+    value
+        .as_object()
+        .and_then(|object| object.get("nodes"))
+        .is_some_and(serde_json::Value::is_array)
 }
 
 fn prepare(mut patch: SavedPatch) -> Result<SavedPatch, String> {
@@ -263,6 +272,22 @@ mod tests {
         let text = r#"{"format":"outro","version":1,"patch":{"nodes":[],"wires":[]}}"#;
         let err = decode(text).unwrap_err();
         assert!(err.contains("não é um mapeamento"));
+    }
+
+    #[test]
+    fn unrelated_json_is_rejected() {
+        let dir = std::env::temp_dir().join(format!(
+            "midi-maestro-unrelated-{}",
+            std::process::id()
+        ));
+        let path = dir.join("notas.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, r#"{"title":"lista","items":[1,2,3]}"#).unwrap();
+        let err = load_from_path(&path).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.contains("não é um mapeamento"));
+        assert!(decode("{}").is_err());
+        assert!(decode(r#"{"next_id":1,"wires":[]}"#).is_err());
     }
 
     #[test]
