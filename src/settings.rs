@@ -2,6 +2,7 @@
 
 use crate::mapping::MidiOutputRoute;
 use crate::patch::{NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire};
+use crate::theme::ThemeSettings;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -43,6 +44,8 @@ pub struct Settings {
     pub debug: bool,
     #[serde(default)]
     pub patch: SavedPatch,
+    #[serde(default)]
+    pub theme: ThemeSettings,
 }
 
 impl Default for Settings {
@@ -60,6 +63,7 @@ impl Default for Settings {
             scrollback: 75,
             debug: false,
             patch: SavedPatch::default(),
+            theme: ThemeSettings::default(),
         }
     }
 }
@@ -213,6 +217,27 @@ mod tests {
         assert_eq!(settings.scrollback, 75);
         assert!(!settings.debug);
         assert!(settings.patch.nodes.is_empty());
+        assert_eq!(settings.theme, crate::theme::ThemeSettings::default());
+    }
+
+    #[test]
+    fn settings_without_a_theme_keep_the_default_look() {
+        let loaded: Settings = serde_json::from_str(
+            r#"{
+                "last_serial_port": "",
+                "last_midi_in": "",
+                "last_midi_out": "",
+                "baud_rate": 115200,
+                "data_bits": 8,
+                "parity": "none",
+                "stop_bits": 1,
+                "flow_control": "none",
+                "scrollback": 75,
+                "debug": false
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(loaded.theme, crate::theme::ThemeSettings::default());
     }
 
     #[test]

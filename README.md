@@ -89,6 +89,8 @@ Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro comput
 
 Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse monitor.
 
+O menu **Estilo** escolhe um tema: Padrão, Claro ou Prophet-5. Em **Temas...** dá para trocar a fonte, o tamanho do texto, o formato dos botões e as cores. O tema Prophet-5 usa chaves liga/desliga retangulares, com lâmpada âmbar. O tema escolhido fica em `settings.json`.
+
 As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do MIDI Maestro. Se já existir um arquivo da versão anterior, chamada serial-midi, ele é lido na primeira abertura.
 
 ## Licença

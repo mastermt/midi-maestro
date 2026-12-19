@@ -8,6 +8,7 @@ use midi_maestro::patch::{
     connection_allowed, NodeKind, PatchNode, SavedNode, SavedPatch, SavedWire, MAX_NODES_PER_KIND,
 };
 use midi_maestro::settings::{FlowControl, Parity, Settings, BAUD_RATES};
+use midi_maestro::theme::{self, ButtonStyle, FontChoice, ThemeColors, ThemePreset, ThemeSettings};
 use midi_maestro::window_place::{
     fill_monitor, maximize_on_monitor, maximized_placement_is_wrong, monitor_for_window,
     monitor_work_areas, window_rect, ScreenRect,
@@ -31,7 +32,9 @@ pub struct SerialMidiApp {
     live: Arc<Mutex<SavedPatch>>,
     log: Vec<String>,
     show_settings: bool,
+    show_theme: bool,
     show_about: bool,
+    applied_theme: Option<ThemeSettings>,
     lit_until: HashMap<u64, Instant>,
     last_error: Option<String>,
     debug_enabled: Arc<AtomicBool>,
@@ -89,7 +92,9 @@ impl SerialMidiApp {
             live,
             log: Vec::new(),
             show_settings: false,
+            show_theme: false,
             show_about: false,
+            applied_theme: None,
             lit_until: HashMap::new(),
             last_error: None,
             debug_enabled,
@@ -263,6 +268,7 @@ impl eframe::App for SerialMidiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.apply_theme_if_needed(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Arquivo", |ui| {
@@ -272,6 +278,26 @@ impl eframe::App for SerialMidiApp {
                     }
                     if ui.button("Sair").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Estilo", |ui| {
+                    if ui.button("Temas...").clicked() {
+                        self.show_theme = true;
+                        ui.close();
+                    }
+                    for preset in ThemePreset::ALL {
+                        if preset == ThemePreset::Personalizado {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(self.settings.theme.preset == preset, preset.label())
+                            .clicked()
+                        {
+                            self.settings.theme.apply_preset(preset);
+                            self.applied_theme = None;
+                            self.persist();
+                            ui.close();
+                        }
                     }
                 });
                 ui.menu_button("Ajuda", |ui| {
@@ -285,10 +311,12 @@ impl eframe::App for SerialMidiApp {
 
         egui::Panel::bottom("log").resizable(true).default_size(140.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .checkbox(&mut self.settings.debug, "Depurar mensagens MIDI")
-                    .changed()
-                {
+                if theme::on_off_button(
+                    ui,
+                    &mut self.settings.debug,
+                    "Depurar mensagens MIDI",
+                    &self.settings.theme,
+                ) {
                     self.debug_enabled
                         .store(self.settings.debug, Ordering::Relaxed);
                     self.persist();
@@ -318,12 +346,21 @@ impl eframe::App for SerialMidiApp {
             style.bg_pattern = Some(egui_snarl::ui::BackgroundPattern::NoPattern);
             style.wire_style = Some(WireStyle::Bezier5);
             style.wire_width = Some(3.0);
+            style.bg_frame = Some(
+                egui::Frame::canvas(ui.style())
+                    .fill(ThemeColors::color(self.settings.theme.colors.background)),
+            );
+            style.node_frame = Some(
+                egui::Frame::window(ui.style())
+                    .fill(ThemeColors::color(self.settings.theme.colors.panel)),
+            );
 
             let mut viewer = PatchViewer {
                 serial_ports: &self.serial_ports,
                 midi_ins: &self.midi_ins,
                 midi_outs: &self.midi_outs,
                 lit_until: &self.lit_until,
+                theme: &self.settings.theme,
                 ports_dirty: false,
                 rules_dirty: false,
                 remove: None,
@@ -348,9 +385,12 @@ impl eframe::App for SerialMidiApp {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let mut on = self.routing_on;
-                        if ui.checkbox(&mut on, "Ligado").changed() {
-                            self.routing_on = on;
+                        if theme::on_off_button(
+                            ui,
+                            &mut self.routing_on,
+                            "Ligado",
+                            &self.settings.theme,
+                        ) {
                             self.restart_engine();
                         }
                         if ui.button("Atualizar portas").clicked() {
@@ -358,7 +398,7 @@ impl eframe::App for SerialMidiApp {
                         }
                         ui.separator();
                         for kind in NodeKind::PALETTE {
-                            if palette_button(ui, kind).clicked() {
+                            if palette_button(ui, kind, &self.settings.theme).clicked() {
                                 self.add_node(kind);
                             }
                         }
@@ -380,6 +420,9 @@ impl eframe::App for SerialMidiApp {
         if self.show_settings {
             self.settings_window(ui.ctx());
         }
+        if self.show_theme {
+            self.theme_window(ui.ctx());
+        }
         if self.show_about {
             self.about_window(ui.ctx());
         }
@@ -396,6 +439,7 @@ struct PatchViewer<'a> {
     midi_ins: &'a [String],
     midi_outs: &'a [String],
     lit_until: &'a HashMap<u64, Instant>,
+    theme: &'a ThemeSettings,
     ports_dirty: bool,
     rules_dirty: bool,
     remove: Option<NodeId>,
@@ -422,8 +466,8 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
         ui.label("entra");
         PinInfo::circle()
-            .with_fill(Color32::from_rgb(90, 170, 220))
-            .with_wire_color(Color32::from_rgb(210, 170, 70))
+            .with_fill(ThemeColors::color(self.theme.colors.accent))
+            .with_wire_color(ThemeColors::color(self.theme.colors.on))
     }
 
     fn show_output(
@@ -434,8 +478,8 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
         ui.label("sai");
         PinInfo::circle()
-            .with_fill(Color32::from_rgb(220, 150, 70))
-            .with_wire_color(Color32::from_rgb(210, 170, 70))
+            .with_fill(ThemeColors::color(self.theme.colors.on))
+            .with_wire_color(ThemeColors::color(self.theme.colors.on))
     }
 
     fn has_body(&mut self, _node: &PatchNode) -> bool {
@@ -458,7 +502,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                 .lit_until
                 .get(&item.id)
                 .is_some_and(|until| Instant::now() < *until);
-            led(ui, lit);
+            led(ui, lit, self.theme);
             ui.label(RichText::new(&item.name).strong());
             let gear = if item.expanded { "▾" } else { "⚙" };
             if ui
@@ -658,6 +702,118 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
 }
 
 impl SerialMidiApp {
+    fn apply_theme_if_needed(&mut self, ctx: &egui::Context) {
+        if self.applied_theme.as_ref() == Some(&self.settings.theme) {
+            return;
+        }
+        theme::apply(ctx, &self.settings.theme);
+        self.applied_theme = Some(self.settings.theme.clone());
+    }
+
+    fn theme_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut changed = false;
+        egui::Window::new("Temas de estilo")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("Escolha um tema e, se quiser, ajuste fonte, cores e botões.");
+                ui.horizontal_wrapped(|ui| {
+                    for preset in ThemePreset::ALL {
+                        if preset == ThemePreset::Personalizado {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(self.settings.theme.preset == preset, preset.label())
+                            .clicked()
+                        {
+                            self.settings.theme.apply_preset(preset);
+                            changed = true;
+                        }
+                    }
+                });
+                if self.settings.theme.preset == ThemePreset::Personalizado {
+                    ui.label("Este tema foi personalizado.");
+                }
+                ui.separator();
+                ui.label("Fonte");
+                ui.horizontal_wrapped(|ui| {
+                    for font in FontChoice::ALL {
+                        if ui
+                            .selectable_label(self.settings.theme.font == font, font.label())
+                            .clicked()
+                        {
+                            self.settings.theme.font = font;
+                            self.settings.theme.mark_custom();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Tamanho");
+                    if ui
+                        .add(egui::Slider::new(&mut self.settings.theme.font_size, 11.0..=22.0))
+                        .changed()
+                    {
+                        self.settings.theme.mark_custom();
+                        changed = true;
+                    }
+                });
+                ui.separator();
+                ui.label("Botões");
+                ui.horizontal_wrapped(|ui| {
+                    for style in ButtonStyle::ALL {
+                        if ui
+                            .selectable_label(
+                                self.settings.theme.button_style == style,
+                                style.label(),
+                            )
+                            .clicked()
+                        {
+                            self.settings.theme.button_style = style;
+                            self.settings.theme.mark_custom();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label("Cores");
+                let mut colors_changed = false;
+                egui::Grid::new("theme-colors").show(ui, |ui| {
+                    colors_changed |=
+                        color_row(ui, "Fundo", &mut self.settings.theme.colors.background);
+                    colors_changed |= color_row(ui, "Painel", &mut self.settings.theme.colors.panel);
+                    colors_changed |= color_row(ui, "Texto", &mut self.settings.theme.colors.text);
+                    colors_changed |=
+                        color_row(ui, "Destaque", &mut self.settings.theme.colors.accent);
+                    colors_changed |= color_row(ui, "Botão", &mut self.settings.theme.colors.button);
+                    colors_changed |= color_row(
+                        ui,
+                        "Texto do botão",
+                        &mut self.settings.theme.colors.button_text,
+                    );
+                    colors_changed |= color_row(ui, "Ligado", &mut self.settings.theme.colors.on);
+                    colors_changed |=
+                        color_row(ui, "Desligado", &mut self.settings.theme.colors.off);
+                });
+                if colors_changed {
+                    self.settings.theme.mark_custom();
+                    changed = true;
+                }
+                ui.separator();
+                ui.label("Prévia");
+                let mut preview_on = true;
+                theme::on_off_button(ui, &mut preview_on, "Ligado", &self.settings.theme);
+                let _ = ui.button("Botão de exemplo");
+            });
+        if changed {
+            self.applied_theme = None;
+            self.persist();
+        }
+        self.show_theme = open;
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut apply = false;
@@ -820,17 +976,11 @@ fn short_status(node: &PatchNode) -> String {
     }
 }
 
-fn palette_button(ui: &mut egui::Ui, kind: NodeKind) -> egui::Response {
+fn palette_button(ui: &mut egui::Ui, kind: NodeKind, theme: &ThemeSettings) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
-    let color = match kind {
-        NodeKind::Serial => Color32::from_rgb(70, 130, 180),
-        NodeKind::MidiIn => Color32::from_rgb(70, 150, 110),
-        NodeKind::MidiOut => Color32::from_rgb(180, 120, 60),
-        NodeKind::VirtualIn => Color32::from_rgb(90, 140, 90),
-        NodeKind::VirtualOut => Color32::from_rgb(160, 110, 70),
-        NodeKind::Rtp => Color32::from_rgb(110, 90, 170),
-    };
-    ui.painter().rect_filled(rect, 6.0, color);
+    let color = palette_fill(kind, theme);
+    let radius = f32::from(theme.button_style.corner_radius());
+    ui.painter().rect_filled(rect, radius, color);
     let label = match kind {
         NodeKind::Serial => "SER",
         NodeKind::MidiIn => "IN",
@@ -844,9 +994,32 @@ fn palette_button(ui: &mut egui::Ui, kind: NodeKind) -> egui::Response {
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(12.0),
-        Color32::WHITE,
+        contrasting_text(color),
     );
     response.on_hover_text(kind.title())
+}
+
+fn palette_fill(kind: NodeKind, theme: &ThemeSettings) -> Color32 {
+    let accent = ThemeColors::color(theme.colors.accent);
+    let on = ThemeColors::color(theme.colors.on);
+    match kind {
+        NodeKind::Serial => accent,
+        NodeKind::MidiIn => on,
+        NodeKind::MidiOut => Color32::from_rgb(180, 120, 60),
+        NodeKind::VirtualIn => Color32::from_rgb(36, 110, 72),
+        NodeKind::VirtualOut => Color32::from_rgb(160, 110, 70),
+        NodeKind::Rtp => Color32::from_rgb(70, 100, 150),
+    }
+}
+
+fn contrasting_text(fill: Color32) -> Color32 {
+    let [r, g, b, _] = fill.to_array();
+    let luminance = (u16::from(r) * 3 + u16::from(g) * 6 + u16::from(b)) / 10;
+    if luminance > 150 {
+        Color32::from_rgb(28, 24, 20)
+    } else {
+        Color32::from_rgb(250, 246, 238)
+    }
 }
 
 fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> bool {
@@ -962,11 +1135,18 @@ fn port_combo(ui: &mut egui::Ui, id: &str, current: &mut String, ports: &[String
         });
 }
 
-fn led(ui: &mut egui::Ui, on: bool) {
+fn color_row(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
+    ui.label(label);
+    let changed = ui.color_edit_button_srgb(rgb).changed();
+    ui.end_row();
+    changed
+}
+
+fn led(ui: &mut egui::Ui, on: bool, theme: &ThemeSettings) {
     let color = if on {
-        Color32::from_rgb(80, 200, 90)
+        ThemeColors::color(theme.colors.on)
     } else {
-        Color32::from_rgb(70, 70, 70)
+        ThemeColors::color(theme.colors.off)
     };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 5.0, color);
