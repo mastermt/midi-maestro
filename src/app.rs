@@ -14,7 +14,7 @@ use midi_maestro::window_place::{
     fill_monitor, maximize_on_monitor, maximized_placement_is_wrong, monitor_for_window,
     monitor_work_areas, window_rect, ScreenRect,
 };
-use midi_maestro::virtual_midi::{virtual_port_help, virtual_ports_available};
+use midi_maestro::virtual_midi::{virtual_output_help, virtual_port_help, virtual_ports_available};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,10 @@ impl SerialMidiApp {
                 .into(),
         );
         if !virtual_ports_available() {
-            app.push_log(virtual_port_help().into());
+            app.push_log(
+                "No Windows, a saída virtual precisa do Windows MIDI Services (Windows 11 25H2) ou do loopMIDI. A entrada virtual precisa do loopMIDI."
+                    .into(),
+            );
         }
         app
     }
@@ -576,8 +579,11 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                         ports_changed = true;
                     }
                 }
-                NodeKind::VirtualIn | NodeKind::VirtualOut => {
+                NodeKind::VirtualIn => {
                     ui.label(virtual_port_help());
+                }
+                NodeKind::VirtualOut => {
+                    ui.label(virtual_output_help());
                 }
                 NodeKind::Rtp => {
                     ui.label("Porta local de controle (a de dados é a seguinte)");

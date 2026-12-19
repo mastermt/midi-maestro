@@ -1,8 +1,8 @@
 //! Portas MIDI virtuais criadas pelo próprio programa.
 //!
-//! No Linux e no macOS o sistema cria a porta. No Windows, a API MIDI usada
-//! aqui não cria portas virtuais; se o loopMIDI estiver instalado, o programa
-//! pede a porta ao driver teVirtualMIDI que ele instala.
+//! No Linux e no macOS o sistema cria a porta. No Windows, a saída virtual
+//! usa o Windows MIDI Services e não depende do loopMIDI. A entrada virtual
+//! no Windows ainda pede o driver teVirtualMIDI, que o loopMIDI instala.
 
 use midir::{MidiInputConnection, MidiOutputConnection};
 
@@ -13,11 +13,26 @@ pub fn virtual_ports_available() -> bool {
     }
     #[cfg(windows)]
     {
-        windows_driver::driver_present()
+        windows_midi_out::service_available() || windows_driver::driver_present()
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         false
+    }
+}
+
+pub fn virtual_output_help() -> &'static str {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        "Esta saída virtual aparece nos outros programas enquanto o roteamento estiver ligado."
+    }
+    #[cfg(windows)]
+    {
+        "Esta saída virtual aparece nos outros programas. No Windows ela não depende do loopMIDI."
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        "Este sistema não cria porta MIDI virtual."
     }
 }
 
@@ -28,7 +43,7 @@ pub fn virtual_port_help() -> &'static str {
     }
     #[cfg(windows)]
     {
-        "No Windows, instale o loopMIDI para o programa criar a porta virtual. Sem ele, crie a porta no loopMIDI e escolha-a num nó MIDI comum."
+        "No Windows, a entrada virtual ainda precisa do loopMIDI. Sem ele, crie a porta no loopMIDI e escolha-a num nó MIDI comum."
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -45,6 +60,8 @@ pub enum VirtualIn {
 pub enum VirtualOut {
     Midir(MidiOutputConnection),
     #[cfg(windows)]
+    Loopback(windows_midi_out::LoopbackOut),
+    #[cfg(windows)]
     Driver(windows_driver::DriverPort),
 }
 
@@ -52,6 +69,8 @@ impl VirtualOut {
     pub fn send(&mut self, message: &[u8]) -> Result<(), String> {
         match self {
             Self::Midir(connection) => connection.send(message).map_err(|err| err.to_string()),
+            #[cfg(windows)]
+            Self::Loopback(port) => port.send(message),
             #[cfg(windows)]
             Self::Driver(port) => port.send(message),
         }
@@ -101,7 +120,13 @@ pub fn open_virtual_output(name: &str) -> Result<VirtualOut, String> {
     }
     #[cfg(windows)]
     {
-        windows_driver::open_output(name).map(VirtualOut::Driver)
+        match windows_midi_out::open_output(name) {
+            Ok(port) => Ok(VirtualOut::Loopback(port)),
+            Err(service_error) => match windows_driver::open_output(name) {
+                Ok(port) => Ok(VirtualOut::Driver(port)),
+                Err(_) => Err(service_error),
+            },
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -109,6 +134,9 @@ pub fn open_virtual_output(name: &str) -> Result<VirtualOut, String> {
         Err(virtual_port_help().into())
     }
 }
+
+#[cfg(windows)]
+use crate::windows_midi_out;
 
 #[cfg(windows)]
 mod windows_driver {
@@ -237,7 +265,7 @@ mod windows_driver {
         let dll = wide_name("teVirtualMIDI64.dll");
         let module = unsafe { LoadLibraryW(dll.as_ptr()) };
         if module.is_null() {
-            return Err(super::virtual_port_help().into());
+            return Err("instale o loopMIDI para criar a entrada virtual neste Windows".into());
         }
         let create = load_fn(module, b"virtualMIDICreatePortEx2\0")?;
         let close = load_fn(module, b"virtualMIDIClosePort\0")?;

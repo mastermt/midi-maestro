@@ -1,0 +1,183 @@
+//! Saída MIDI virtual no Windows, sem depender do loopMIDI.
+//!
+//! O Windows MIDI Services cria um par de portas em laço. O programa envia
+//! pela ponta interna; os outros aplicativos abrem a ponta com o nome do nó.
+
+use crate::midi2_bindings::Windows::Devices::Midi2::Transports::Loopback::{
+    MidiLoopbackCreationConfig, MidiLoopbackEndpointDefinition, MidiLoopbackManager,
+    MidiLoopbackRemovalConfig,
+};
+use crate::midi2_bindings::Windows::Devices::Midi2::{
+    MidiApi, MidiClock, MidiEndpointConnection, MidiSession,
+};
+use crate::ump::midi1_to_ump;
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows_core::HSTRING;
+use windows_sys::Win32::System::Com::CoInitializeEx;
+
+const MINIMUM_WINDOWS_BUILD: u32 = 26200;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
+const WINMM_NAME_LIMIT: usize = 31;
+
+static HOST_NAMES: AtomicU64 = AtomicU64::new(1);
+
+pub struct LoopbackOut {
+    session: MidiSession,
+    connection: MidiEndpointConnection,
+    association: windows_core::GUID,
+}
+
+impl LoopbackOut {
+    pub fn send(&self, message: &[u8]) -> Result<(), String> {
+        let packets = midi1_to_ump(message).map_err(|err| err.to_string())?;
+        let timestamp = MidiClock::TimestampConstantSendImmediately().unwrap_or(0);
+        for packet in packets {
+            let result = if packet.len == 1 {
+                self.connection
+                    .SendSingleMessageWords(timestamp, packet.words[0])
+            } else {
+                self.connection
+                    .SendSingleMessageWords2(timestamp, packet.words[0], packet.words[1])
+            };
+            let sent = crate::midi2_bindings::Windows::Devices::Midi2::MidiEndpointConnection::SendMessageSucceeded(result)
+                .unwrap_or(false);
+            if !sent {
+                return Err("o Windows MIDI Services recusou o envio".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LoopbackOut {
+    fn drop(&mut self) {
+        self.session
+            .DisconnectEndpointConnection(self.connection.ConnectionId());
+        if let Ok(removal) = MidiLoopbackRemovalConfig::CreateInstance(self.association) {
+            let _ = MidiLoopbackManager::RemoveTransientLoopback(&removal);
+        }
+        let _ = self.session.Close();
+    }
+}
+
+pub fn service_available() -> bool {
+    prepare().is_ok()
+}
+
+pub fn open_output(name: &str) -> Result<LoopbackOut, String> {
+    prepare()?;
+    let visible = winmm_name(name);
+    let host = host_name(&visible);
+    let host_def = MidiLoopbackEndpointDefinition::CreateInstance(&HSTRING::from(host.as_str()))
+        .map_err(|err| format!("não foi possível descrever a saída virtual: {err}"))?;
+    let visible_def =
+        MidiLoopbackEndpointDefinition::CreateInstance(&HSTRING::from(visible.as_str()))
+            .map_err(|err| format!("não foi possível descrever a saída virtual: {err}"))?;
+    let config = MidiLoopbackCreationConfig::CreateInstance(&host_def, &visible_def)
+        .map_err(|err| format!("não foi possível preparar a saída virtual: {err}"))?;
+    let response = MidiLoopbackManager::CreateTransientLoopback(&config)
+        .map_err(|err| format!("o Windows MIDI Services recusou a saída virtual: {err}"))?
+        .ok_or_else(|| "o Windows MIDI Services não criou a saída virtual".to_string())?;
+    if !response.Success() {
+        return Err("o Windows MIDI Services não criou a saída virtual".into());
+    }
+    let entry = response
+        .CreatedLoopbackEntry()
+        .ok_or_else(|| "a saída virtual foi criada sem as duas pontas".to_string())?;
+    let host_end = entry
+        .EndpointA()
+        .ok_or_else(|| "a saída virtual ficou sem a ponta interna".to_string())?;
+    let session = MidiSession::Create(&HSTRING::from("MIDI Maestro"))
+        .map_err(|err| format!("não foi possível abrir a sessão MIDI: {err}"))?
+        .ok_or_else(|| "o Windows MIDI Services recusou a sessão".to_string())?;
+    let connection = session
+        .CreateEndpointConnection(&host_end.EndpointDeviceId())
+        .ok_or_else(|| "não foi possível ligar a saída virtual".to_string())?;
+    if !connection.Open() {
+        session.DisconnectEndpointConnection(connection.ConnectionId());
+        if let Ok(removal) = MidiLoopbackRemovalConfig::CreateInstance(config.AssociationId()) {
+            let _ = MidiLoopbackManager::RemoveTransientLoopback(&removal);
+        }
+        let _ = session.Close();
+        return Err(format!("não foi possível abrir a saída virtual {visible}"));
+    }
+    Ok(LoopbackOut {
+        session,
+        connection,
+        association: config.AssociationId(),
+    })
+}
+
+fn prepare() -> Result<(), String> {
+    ensure_com()?;
+    match windows_build() {
+        Some(build) if build >= MINIMUM_WINDOWS_BUILD => {}
+        Some(_) => {
+            return Err(
+                "a saída virtual sem loopMIDI pede o Windows 11 25H2 ou mais recente".into(),
+            );
+        }
+        None => return Err("não foi possível ler a versão do Windows".into()),
+    }
+    match MidiApi::EnsureServiceAvailable() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(
+                "o Windows MIDI Services está instalado, mas o serviço MIDI não está ativo".into(),
+            );
+        }
+        Err(_) => {
+            return Err("este Windows ainda não oferece o Windows MIDI Services".into());
+        }
+    }
+    match MidiLoopbackManager::IsTransportAvailable() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("o transporte de portas em laço do Windows MIDI Services está desligado".into()),
+        Err(_) => Err("não foi possível consultar as portas em laço do Windows MIDI Services".into()),
+    }
+}
+
+fn ensure_com() -> Result<(), String> {
+    let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+    if result >= 0 || result == RPC_E_CHANGED_MODE {
+        Ok(())
+    } else {
+        Err("não foi possível iniciar o COM para a saída virtual".into())
+    }
+}
+
+fn windows_build() -> Option<u32> {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status >= 0 && info.dwMajorVersion == 10 {
+        Some(info.dwBuildNumber)
+    } else {
+        None
+    }
+}
+
+fn winmm_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let source = if trimmed.is_empty() {
+        "MIDI Maestro Out"
+    } else {
+        trimmed
+    };
+    source.chars().take(WINMM_NAME_LIMIT).collect()
+}
+
+fn host_name(visible: &str) -> String {
+    let serial = HOST_NAMES.fetch_add(1, Ordering::Relaxed);
+    let mut host = format!("MM{serial}");
+    if host.eq_ignore_ascii_case(visible) {
+        host.push('x');
+    }
+    host
+}
