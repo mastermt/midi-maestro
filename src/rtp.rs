@@ -4,7 +4,8 @@
 //! convida um participante remoto. As portas de controle e de dados são consecutivas.
 
 use std::collections::HashSet;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -225,19 +226,133 @@ impl Drop for RtpSession {
 }
 
 fn bind_port(port: u16) -> Result<UdpSocket, String> {
-    let socket = UdpSocket::bind(("0.0.0.0", port)).map_err(|err| {
+    bind_udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false).map_err(|err| {
         format!("Não foi possível abrir a porta UDP {port}: {err}")
-    })?;
-    socket
-        .set_read_timeout(Some(Duration::from_millis(40)))
-        .map_err(|err| err.to_string())?;
+    })
+}
+
+fn bind_udp(addr: SocketAddr, only_v6: bool) -> std::io::Result<UdpSocket> {
+    let domain = if addr.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
+    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    if only_v6 {
+        socket.set_only_v6(true)?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    let socket: UdpSocket = socket.into();
+    ignore_udp_connreset(&socket);
     Ok(socket)
 }
 
-fn open_pair(control_port: u16) -> Result<(UdpSocket, UdpSocket), String> {
-    let control = bind_port(control_port)?;
-    let data = bind_port(control_port.saturating_add(1))?;
-    Ok((control, data))
+fn bind_v6(port: u16) -> Option<UdpSocket> {
+    bind_udp(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), true).ok()
+}
+
+#[cfg(windows)]
+fn ignore_udp_connreset(socket: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    const SIO_UDP_CONNRESET: u32 = 0x980C_000C;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAIoctl(
+            socket: usize,
+            code: u32,
+            in_buf: *const u8,
+            in_len: u32,
+            out_buf: *mut u8,
+            out_len: u32,
+            returned: *mut u32,
+            overlapped: *mut u8,
+            routine: *mut u8,
+        ) -> i32;
+    }
+    let enable: u32 = 0;
+    let mut returned = 0u32;
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            &enable as *const u32 as *const u8,
+            std::mem::size_of_val(&enable) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn ignore_udp_connreset(_socket: &UdpSocket) {}
+
+struct BoundSockets {
+    control4: UdpSocket,
+    data4: UdpSocket,
+    control6: Option<UdpSocket>,
+    data6: Option<UdpSocket>,
+}
+
+impl BoundSockets {
+    fn send_control(&self, packet: &[u8], addr: SocketAddr) {
+        let _ = socket_for(addr, &self.control4, self.control6.as_ref()).send_to(packet, addr);
+    }
+
+    fn send_data(&self, packet: &[u8], addr: SocketAddr) {
+        let _ = socket_for(addr, &self.data4, self.data6.as_ref()).send_to(packet, addr);
+    }
+
+    fn recv_control(&self, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
+        recv_any(&self.control4, self.control6.as_ref(), buf)
+    }
+
+    fn recv_data(&self, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
+        recv_any(&self.data4, self.data6.as_ref(), buf)
+    }
+}
+
+fn socket_for<'a>(
+    addr: SocketAddr,
+    ipv4: &'a UdpSocket,
+    ipv6: Option<&'a UdpSocket>,
+) -> &'a UdpSocket {
+    if addr.is_ipv4() {
+        ipv4
+    } else {
+        ipv6.unwrap_or(ipv4)
+    }
+}
+
+fn recv_any(
+    ipv4: &UdpSocket,
+    ipv6: Option<&UdpSocket>,
+    buf: &mut [u8],
+) -> Option<(usize, SocketAddr)> {
+    if let Ok(received) = ipv4.recv_from(buf) {
+        return Some(received);
+    }
+    ipv6.and_then(|socket| socket.recv_from(buf).ok())
+}
+
+fn open_pair(control_port: u16) -> Result<BoundSockets, String> {
+    let control4 = bind_port(control_port)?;
+    let data4 = bind_port(control_port.saturating_add(1))?;
+    Ok(BoundSockets {
+        control4,
+        data4,
+        control6: bind_v6(control_port),
+        data6: bind_v6(control_port.saturating_add(1)),
+    })
+}
+
+fn sibling_data_addr(control: SocketAddr) -> SocketAddr {
+    let mut data = control;
+    data.set_port(control.port().saturating_add(1));
+    data
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,7 +383,7 @@ fn publish(status: &Arc<Mutex<RtpStatus>>, on_status: &impl Fn(RtpStatus), next:
 
 fn invite_peer(
     config: &RtpConfig,
-    control: &UdpSocket,
+    sockets: &BoundSockets,
     ssrc: u32,
     peer: &mut Option<Peer>,
     status: &Arc<Mutex<RtpStatus>>,
@@ -278,14 +393,14 @@ fn invite_peer(
         publish(status, on_status, RtpStatus::Listening);
         return;
     }
-    match resolve_peer(&config.remote_host, config.remote_port) {
+    match resolve_peer(&config.remote_host, config.remote_port, sockets) {
         Ok(addr) => {
             let token = random_u32();
             let packet = invitation(CMD_IN, token, ssrc, &config.name);
-            let _ = control.send_to(&packet, addr);
+            sockets.send_control(&packet, addr);
             *peer = Some(Peer {
                 control: addr,
-                data: SocketAddr::new(addr.ip(), addr.port().saturating_add(1)),
+                data: sibling_data_addr(addr),
                 token,
                 role: Role::Initiator,
                 control_ok: false,
@@ -316,7 +431,7 @@ fn run_session(
     let mut buf = [0u8; 2048];
     let mut sockets = match open_pair(config.control_port) {
         Ok(pair) => {
-            invite_peer(&config, &pair.0, ssrc, &mut peer, &status, &on_status);
+            invite_peer(&config, &pair, ssrc, &mut peer, &status, &on_status);
             Some(pair)
         }
         Err(err) => {
@@ -329,17 +444,17 @@ fn run_session(
         match commands.try_recv() {
             Ok(WorkerCommand::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => break,
             Ok(WorkerCommand::Reconfigure(next)) => {
-                if let (Some((control, data)), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
+                if let (Some(bound), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
                     let packet = invitation(CMD_BY, current.token, ssrc, "");
-                    let _ = control.send_to(&packet, current.control);
-                    let _ = data.send_to(&packet, current.data);
+                    bound.send_control(&packet, current.control);
+                    bound.send_data(&packet, current.data);
                 }
                 peer = None;
                 sockets = None;
                 config = next;
                 match open_pair(config.control_port) {
                     Ok(pair) => {
-                        invite_peer(&config, &pair.0, ssrc, &mut peer, &status, &on_status);
+                        invite_peer(&config, &pair, ssrc, &mut peer, &status, &on_status);
                         sockets = Some(pair);
                         last_sync = Instant::now() - Duration::from_secs(1);
                     }
@@ -349,17 +464,18 @@ fn run_session(
             Err(mpsc::TryRecvError::Empty) => {}
         }
 
-        let Some((control, data)) = sockets.as_ref() else {
+        let Some(bound) = sockets.as_ref() else {
             thread::sleep(Duration::from_millis(40));
             continue;
         };
 
-        if let Ok((len, addr)) = control.recv_from(&mut buf) {
+        let mut received = false;
+        if let Some((len, addr)) = bound.recv_control(&mut buf) {
+            received = true;
             handle_control(
                 &buf[..len],
                 addr,
-                control,
-                data,
+                bound,
                 ssrc,
                 &config.name,
                 &mut peer,
@@ -367,11 +483,12 @@ fn run_session(
                 &on_status,
             );
         }
-        if let Ok((len, addr)) = data.recv_from(&mut buf) {
+        if let Some((len, addr)) = bound.recv_data(&mut buf) {
+            received = true;
             handle_data(
                 &buf[..len],
                 addr,
-                data,
+                bound,
                 ssrc,
                 &config.name,
                 started,
@@ -385,13 +502,24 @@ fn run_session(
         if let Some(current) = peer.as_mut() {
             if current.role == Role::Initiator
                 && !current.control_ok
-                && current.invites < 12
                 && current.last_invite.elapsed() >= Duration::from_secs(1)
             {
                 let packet = invitation(CMD_IN, current.token, ssrc, &config.name);
-                let _ = control.send_to(&packet, current.control);
-                current.invites += 1;
+                bound.send_control(&packet, current.control);
+                current.invites = current.invites.saturating_add(1);
                 current.last_invite = Instant::now();
+                if current.invites == 12 {
+                    publish(
+                        &status,
+                        &on_status,
+                        RtpStatus::Error(format!(
+                            "Sem resposta de {} nas portas {} e {}.",
+                            current.control.ip(),
+                            current.control.port(),
+                            current.data.port()
+                        )),
+                    );
+                }
             }
             if current.role == Role::Initiator
                 && current.control_ok
@@ -399,8 +527,19 @@ fn run_session(
                 && current.last_invite.elapsed() >= Duration::from_millis(400)
             {
                 let packet = invitation(CMD_IN, current.token, ssrc, &config.name);
-                let _ = data.send_to(&packet, current.data);
+                bound.send_data(&packet, current.data);
+                current.invites = current.invites.saturating_add(1);
                 current.last_invite = Instant::now();
+                if current.invites == 12 {
+                    publish(
+                        &status,
+                        &on_status,
+                        RtpStatus::Error(format!(
+                            "A porta de controle respondeu, mas a porta de dados {} não respondeu.",
+                            current.data.port()
+                        )),
+                    );
+                }
             }
             if current.role == Role::Initiator
                 && current.data_ok
@@ -408,7 +547,7 @@ fn run_session(
                 && (!current.synced || last_sync.elapsed() >= Duration::from_secs(15))
             {
                 let packet = sync_packet(ssrc, 0, [clock_ticks(started), 0, 0]);
-                let _ = data.send_to(&packet, current.data);
+                bound.send_data(&packet, current.data);
                 last_sync = Instant::now();
                 if current.synced {
                     current.synced = false;
@@ -421,16 +560,20 @@ fn run_session(
                 if current.data_ok {
                     let packet = midi_packet(ssrc, current.seq, clock_ticks(started) as u32, &message);
                     current.seq = current.seq.wrapping_add(1);
-                    let _ = data.send_to(&packet, current.data);
+                    bound.send_data(&packet, current.data);
                 }
             }
         }
+
+        if !received {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
-    if let (Some((control, data)), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
+    if let (Some(bound), Some(current)) = (sockets.as_ref(), peer.as_ref()) {
         let packet = invitation(CMD_BY, current.token, ssrc, "");
-        let _ = control.send_to(&packet, current.control);
-        let _ = data.send_to(&packet, current.data);
+        bound.send_control(&packet, current.control);
+        bound.send_data(&packet, current.data);
     }
     publish(&status, &on_status, RtpStatus::Stopped);
 }
@@ -438,8 +581,7 @@ fn run_session(
 fn handle_control(
     packet: &[u8],
     addr: SocketAddr,
-    control: &UdpSocket,
-    data: &UdpSocket,
+    sockets: &BoundSockets,
     ssrc: u32,
     name: &str,
     peer: &mut Option<Peer>,
@@ -453,14 +595,14 @@ fn handle_control(
         CMD_IN => {
             if peer.as_ref().is_some_and(|current| current.data_ok) {
                 let reject = invitation(CMD_NO, command.token, ssrc, "");
-                let _ = control.send_to(&reject, addr);
+                sockets.send_control(&reject, addr);
                 return;
             }
             let accept = invitation(CMD_OK, command.token, ssrc, name);
-            let _ = control.send_to(&accept, addr);
+            sockets.send_control(&accept, addr);
             *peer = Some(Peer {
                 control: addr,
-                data: SocketAddr::new(addr.ip(), addr.port().saturating_add(1)),
+                data: sibling_data_addr(addr),
                 token: command.token,
                 role: Role::Responder,
                 control_ok: true,
@@ -477,8 +619,10 @@ fn handle_control(
                 if current.role == Role::Initiator && command.token == current.token {
                     current.control_ok = true;
                     current.control = addr;
+                    current.data = sibling_data_addr(addr);
+                    current.invites = 1;
                     let invite = invitation(CMD_IN, current.token, ssrc, name);
-                    let _ = data.send_to(&invite, current.data);
+                    sockets.send_data(&invite, current.data);
                     current.last_invite = Instant::now();
                     publish(status, on_status, RtpStatus::Connecting);
                 }
@@ -500,7 +644,7 @@ fn handle_control(
 fn handle_data(
     packet: &[u8],
     addr: SocketAddr,
-    data: &UdpSocket,
+    sockets: &BoundSockets,
     ssrc: u32,
     name: &str,
     started: Instant,
@@ -515,7 +659,7 @@ fn handle_data(
                 if let Some(current) = peer.as_mut() {
                     if command.token == current.token || current.role == Role::Responder {
                         let accept = invitation(CMD_OK, command.token, ssrc, name);
-                        let _ = data.send_to(&accept, addr);
+                        sockets.send_data(&accept, addr);
                         current.data = addr;
                         current.data_ok = true;
                         current.token = command.token;
@@ -533,7 +677,7 @@ fn handle_data(
                         current.data = addr;
                         current.data_ok = true;
                         let sync = sync_packet(ssrc, 0, [clock_ticks(started), 0, 0]);
-                        let _ = data.send_to(&sync, addr);
+                        sockets.send_data(&sync, addr);
                         publish(
                             status,
                             on_status,
@@ -557,7 +701,7 @@ fn handle_data(
             match sync.count {
                 0 => {
                     let reply = sync_packet(ssrc, 1, [sync.stamps[0], clock_ticks(started), 0]);
-                    let _ = data.send_to(&reply, addr);
+                    sockets.send_data(&reply, addr);
                 }
                 1 if current.role == Role::Initiator => {
                     let reply = sync_packet(
@@ -565,7 +709,7 @@ fn handle_data(
                         2,
                         [sync.stamps[0], sync.stamps[1], clock_ticks(started)],
                     );
-                    let _ = data.send_to(&reply, addr);
+                    sockets.send_data(&reply, addr);
                     current.synced = true;
                 }
                 2 => current.synced = true,
@@ -765,12 +909,32 @@ fn midi_message_len(status: u8) -> usize {
     }
 }
 
-fn resolve_peer(host: &str, port: u16) -> Result<SocketAddr, String> {
-    (host, port)
+fn resolve_peer(host: &str, port: u16, sockets: &BoundSockets) -> Result<SocketAddr, String> {
+    let host = host.trim();
+    let mut addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|err| format!("Endereço RTP-MIDI inválido {host}:{port}: {err}"))?
-        .next()
-        .ok_or_else(|| format!("Não achei o endereço RTP-MIDI {host}:{port}"))
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("Não achei o endereço RTP-MIDI {host}:{port}"));
+    }
+    // Um nome como localhost costuma devolver IPv6 primeiro. O par IPv4
+    // precisa ser tentado quando o outro computador escuta nesse endereço.
+    addrs.sort_by_key(|addr| match addr.ip() {
+        IpAddr::V4(_) => 0,
+        IpAddr::V6(_) => 1,
+    });
+    if let Some(addr) = addrs.iter().copied().find(|addr| addr.is_ipv4()) {
+        return Ok(addr);
+    }
+    if sockets.control6.is_some() {
+        if let Some(addr) = addrs.into_iter().find(|addr| addr.is_ipv6()) {
+            return Ok(addr);
+        }
+    }
+    Err(format!(
+        "O endereço {host} resolveu só para IPv6, e esta porta não abriu em IPv6."
+    ))
 }
 
 fn clock_ticks(started: Instant) -> u64 {
@@ -899,5 +1063,95 @@ mod tests {
         let allocated = ports.allocate().expect("porta livre");
         assert_ne!(allocated, FIRST_CONTROL_PORT);
         drop(held);
+    }
+
+    fn free_session_pair(start: u16) -> u16 {
+        let mut port = start;
+        while port < 60000 {
+            if pair_is_free(port) && pair_is_free(port + 2) {
+                return port;
+            }
+            port += 2;
+        }
+        panic!("não há par livre para o teste de sessão");
+    }
+
+    fn wait_for(session: &RtpSession, ready: impl Fn(&RtpStatus) -> bool) -> RtpStatus {
+        let start = Instant::now();
+        loop {
+            let status = session.status();
+            if ready(&status) || start.elapsed() > Duration::from_secs(3) {
+                return status;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn client_connects_when_the_name_resolves_to_ipv6_first() {
+        let _guard = port_test_lock();
+        let server_port = free_session_pair(5600);
+        let client_port = server_port + 2;
+        let server = RtpSession::start(
+            RtpConfig {
+                name: "Servidor".into(),
+                control_port: server_port,
+                remote_host: String::new(),
+                remote_port: server_port,
+            },
+            |_| {},
+            |_| {},
+        )
+        .expect("servidor");
+        let listening = wait_for(&server, |status| matches!(status, RtpStatus::Listening));
+        assert_eq!(listening, RtpStatus::Listening);
+
+        let client = RtpSession::start(
+            RtpConfig {
+                name: "Cliente".into(),
+                control_port: client_port,
+                remote_host: "localhost".into(),
+                remote_port: server_port,
+            },
+            |_| {},
+            |_| {},
+        )
+        .expect("cliente");
+        let connected = wait_for(&client, |status| matches!(status, RtpStatus::Connected(_)));
+        assert!(
+            matches!(connected, RtpStatus::Connected(_)),
+            "cliente ficou em {connected:?}, servidor em {:?}",
+            server.status()
+        );
+    }
+
+    #[test]
+    fn unanswered_invite_stops_showing_only_connecting() {
+        let _guard = port_test_lock();
+        let client_port = free_session_pair(5700);
+        let client = RtpSession::start(
+            RtpConfig {
+                name: "Cliente".into(),
+                control_port: client_port,
+                remote_host: "127.0.0.1".into(),
+                remote_port: 5998,
+            },
+            |_| {},
+            |_| {},
+        )
+        .expect("cliente");
+        let start = Instant::now();
+        let mut status = client.status();
+        while start.elapsed() < Duration::from_secs(14) {
+            status = client.status();
+            if matches!(status, RtpStatus::Error(_)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            matches!(status, RtpStatus::Error(_)),
+            "depois das tentativas o cliente ainda mostra {status:?}"
+        );
     }
 }

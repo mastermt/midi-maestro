@@ -87,7 +87,7 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 7. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
 8. Desligue a chave do nó serial antes de gravar outro firmware no Arduino, porque o nó ocupa a porta.
 
-Num nó RTP-MIDI, escolha **Servidor** para aceitar convites, ou **Cliente**, informe o IP e a porta de controle do outro computador e clique em **Conectar**. O indicador fica amarelo enquanto espera, verde quando a sessão abre e vermelho se a porta não puder ser aberta. No outro lado, use a porta de controle e a porta seguinte para os dados.
+Num nó RTP-MIDI, escolha **Servidor** para aceitar convites, ou **Cliente**, informe o IP e a porta de controle do outro computador e clique em **Conectar**. O nome do computador também vale: o cliente prefere o endereço IPv4 quando o nome tem os dois. O indicador fica amarelo enquanto espera, verde quando a sessão abre e vermelho se a porta não puder ser aberta ou se o outro lado não responder. No outro lado, use a porta de controle e a porta seguinte para os dados. O firewall dos dois computadores precisa deixar passar essas duas portas UDP.
 
 Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse monitor.
 

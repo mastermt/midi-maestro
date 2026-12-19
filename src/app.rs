@@ -1188,11 +1188,13 @@ impl PatchViewer<'_> {
             {
                 item.rtp_remote_port = remote as u16;
             }
+            ui.label("Use o IP do servidor e a porta de controle dele.");
             if ui.button("Conectar").clicked() {
                 self.rtp_connect = Some(node);
             }
         } else {
             ui.label("O servidor aceita o convite de outro computador.");
+            ui.label("A porta de dados é a seguinte. As duas precisam estar livres.");
         }
     }
 
