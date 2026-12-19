@@ -6,7 +6,7 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
 
 ## O que o programa faz
 
-- Mostra cada porta como um nó num quadro. Uma barra flutuante cria nós de serial, entrada MIDI, saída MIDI, entrada virtual, saída virtual e RTP-MIDI.
+- Mostra cada porta como um nó num quadro. Uma barra flutuante cria nós de serial, entrada MIDI, saída MIDI, entrada virtual, saída virtual e RTP-MIDI. Cada nó de entrada serial tem a chave que abre ou fecha aquela porta e o botão **Atualizar portas**.
 - Liga uma saída a uma entrada com um cabo. A mensagem que sai de um nó é copiada para todos os nós ligados a ele.
 - Aceita várias entradas e várias saídas ao mesmo tempo.
 - O botão de configuração amplia o nó e mostra a porta, a taxa serial ou o endereço de rede, além da lista de alterações MIDI já existente: transpor notas em até 12 semitons, deslocar oitavas, deixar de copiar um controle como o sustain, trocar o número de um controle, trocar o canal ou bloquear um tipo de mensagem.
@@ -81,10 +81,11 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 1. Na barra flutuante, clique no ícone da porta que quer criar. Cada botão mostra o conector MIDI de 5 pinos, numa cor própria.
 2. Clique no ícone de configuração do nó, escolha a porta e, se quiser, acrescente alterações MIDI.
 3. Arraste do pino de saída de um nó até o pino de entrada de outro. O cabo copia as mensagens.
-4. Marque **Ligado** na barra para abrir as portas.
-5. Os indicadores do nó piscam quando há tráfego.
-6. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
-7. Desmarque **Ligado** antes de gravar outro firmware no Arduino, porque o nó serial ocupa a porta.
+4. Em cada nó de entrada serial, escolha a porta e ligue a chave para abrir aquela serial. A chave começa desligada. **Atualizar portas**, no mesmo nó, lista de novo as portas deste computador.
+5. As portas MIDI, virtuais e RTP-MIDI abrem quando o nó já tem a porta ou o endereço definido.
+6. Os indicadores do nó piscam quando há tráfego.
+7. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
+8. Desligue a chave do nó serial antes de gravar outro firmware no Arduino, porque o nó ocupa a porta.
 
 Num nó RTP-MIDI, deixe o endereço vazio para aceitar o convite de outro computador, ou informe o IP e a porta de controle do participante. No outro lado, use a mesma porta de controle e a porta seguinte para os dados.
 

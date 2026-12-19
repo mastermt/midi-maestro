@@ -67,7 +67,7 @@ impl Engine {
             let node = &saved.node;
             match node.kind {
                 NodeKind::Serial => {
-                    if node.port.is_empty() {
+                    if !node.serial_open || node.port.is_empty() {
                         continue;
                     }
                     let mut settings = config.settings.clone();

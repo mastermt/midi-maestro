@@ -32,7 +32,6 @@ enum MappingDialog {
 pub struct SerialMidiApp {
     settings: Settings,
     snarl: Snarl<PatchNode>,
-    routing_on: bool,
     serial_ports: Vec<String>,
     midi_ins: Vec<String>,
     midi_outs: Vec<String>,
@@ -94,7 +93,6 @@ impl SerialMidiApp {
         let mut app = Self {
             settings,
             snarl,
-            routing_on: false,
             serial_ports: Vec::new(),
             midi_ins: Vec::new(),
             midi_outs: Vec::new(),
@@ -116,6 +114,8 @@ impl SerialMidiApp {
             maximize_fixes: 0,
         };
         app.refresh_ports();
+        close_serial_nodes(&mut app.snarl);
+        app.sync_engine();
         app.push_log(
             "Clique num ícone da barra para criar um nó. Arraste de uma saída até uma entrada para ligar o cabo."
                 .into(),
@@ -296,16 +296,18 @@ impl SerialMidiApp {
     }
 
     fn apply_loaded_mapping(&mut self, patch: midi_maestro::patch::SavedPatch, source: &str) {
-        if self.routing_on || self.engine.is_some() {
-            self.routing_on = false;
+        if self.engine.is_some() {
             self.engine = None;
-            self.push_log("Roteamento desligado para abrir o mapeamento.".into());
+            self.push_log("Portas fechadas para abrir o mapeamento.".into());
         }
+        let mut patch = patch;
+        close_serial_patch(&mut patch);
         self.snarl = snarl_from_patch(&patch);
         self.settings.patch = patch;
         self.graph_dirty = false;
         self.ports_dirty = false;
         self.persist();
+        self.sync_engine();
         self.last_error = None;
         self.push_log(format!("Mapeamento aberto de {source}."));
         let missing = self.missing_saved_ports();
@@ -337,16 +339,15 @@ impl SerialMidiApp {
         missing
     }
 
-    fn restart_engine(&mut self) {
+    fn sync_engine(&mut self) {
+        let was_running = self.engine.is_some();
         self.engine = None;
-        if !self.routing_on {
-            return;
-        }
         self.settings.patch = self.snapshot_patch();
         publish_live(&self.live, &self.settings.patch);
-        if self.settings.patch.nodes.is_empty() {
-            self.routing_on = false;
-            self.push_log("Crie ao menos um nó antes de ligar o roteamento.".into());
+        if !engine_needed(&self.settings.patch) {
+            if was_running {
+                self.push_log("Portas fechadas.".into());
+            }
             return;
         }
         self.debug_enabled
@@ -359,10 +360,11 @@ impl SerialMidiApp {
         }) {
             Ok(engine) => {
                 self.engine = Some(engine);
-                self.push_log("Roteamento ligado.".into());
+                if !was_running {
+                    self.push_log("Portas abertas.".into());
+                }
             }
             Err(err) => {
-                self.routing_on = false;
                 self.push_log(err);
             }
         }
@@ -539,20 +541,35 @@ impl eframe::App for SerialMidiApp {
                 theme: &self.settings.theme,
                 ports_dirty: false,
                 rules_dirty: false,
+                refresh_ports: false,
+                serial_notice: None,
                 remove: None,
             };
             self.snarl.show(&mut viewer, &style, "patch", ui);
-            if let Some(node_id) = viewer.remove {
+            let remove = viewer.remove;
+            let rules_dirty = viewer.rules_dirty;
+            let ports_dirty = viewer.ports_dirty;
+            let refresh_ports = viewer.refresh_ports;
+            let serial_notice = viewer.serial_notice.take();
+            drop(viewer);
+            if let Some(node_id) = remove {
                 self.snarl.remove_node(node_id);
                 self.ports_dirty = true;
             }
-            if viewer.rules_dirty {
+            if rules_dirty {
                 self.graph_dirty = true;
                 self.settings.patch = self.snapshot_patch();
                 publish_live(&self.live, &self.settings.patch);
             }
-            if viewer.ports_dirty {
+            if ports_dirty {
                 self.ports_dirty = true;
+            }
+            if refresh_ports {
+                self.refresh_ports();
+            }
+            if let Some(notice) = serial_notice {
+                self.last_error = Some(notice.clone());
+                self.push_log(notice);
             }
         });
 
@@ -561,18 +578,6 @@ impl eframe::App for SerialMidiApp {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if theme::on_off_button(
-                            ui,
-                            &mut self.routing_on,
-                            "Ligado",
-                            &self.settings.theme,
-                        ) {
-                            self.restart_engine();
-                        }
-                        if ui.button("Atualizar portas").clicked() {
-                            self.refresh_ports();
-                        }
-                        ui.separator();
                         for kind in NodeKind::PALETTE {
                             if palette_button(ui, kind, &self.settings.theme).clicked() {
                                 self.add_node(kind);
@@ -585,9 +590,7 @@ impl eframe::App for SerialMidiApp {
         if self.ports_dirty {
             self.ports_dirty = false;
             self.persist();
-            if self.routing_on {
-                self.restart_engine();
-            }
+            self.sync_engine();
         } else if self.graph_dirty {
             self.graph_dirty = false;
             self.persist();
@@ -619,6 +622,8 @@ struct PatchViewer<'a> {
     theme: &'a ThemeSettings,
     ports_dirty: bool,
     rules_dirty: bool,
+    refresh_ports: bool,
+    serial_notice: Option<String>,
     remove: Option<NodeId>,
 }
 
@@ -708,20 +713,25 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         };
         let expanded = snarl.get_node(node).is_some_and(|item| item.expanded);
         if !expanded {
-            ui.horizontal(|ui| {
-                if let Some(item) = snarl.get_node(node) {
-                    ui.label(RichText::new(short_status(item)).weak());
+            ui.vertical(|ui| {
+                if kind == NodeKind::Serial {
+                    self.serial_controls(node, ui, snarl);
                 }
-                if ui
-                    .button("⚙")
-                    .on_hover_text("Configurar porta e alterações MIDI")
-                    .clicked()
-                {
-                    if let Some(item) = snarl.get_node_mut(node) {
-                        item.expanded = true;
+                ui.horizontal(|ui| {
+                    if let Some(item) = snarl.get_node(node) {
+                        ui.label(RichText::new(short_status(item)).weak());
                     }
-                    self.rules_dirty = true;
-                }
+                    if ui
+                        .button("⚙")
+                        .on_hover_text("Configurar porta e alterações MIDI")
+                        .clicked()
+                    {
+                        if let Some(item) = snarl.get_node_mut(node) {
+                            item.expanded = true;
+                        }
+                        self.rules_dirty = true;
+                    }
+                });
             });
             return;
         }
@@ -729,6 +739,9 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         ui.vertical(|ui| {
         ui.set_min_width(280.0);
         ui.set_max_width(320.0);
+        if kind == NodeKind::Serial {
+            self.serial_controls(node, ui, snarl);
+        }
         let ports = match kind {
             NodeKind::Serial => self.serial_ports,
             NodeKind::MidiIn => self.midi_ins,
@@ -1074,9 +1087,7 @@ impl SerialMidiApp {
             });
         if apply {
             self.persist();
-            if self.routing_on {
-                self.restart_engine();
-            }
+            self.sync_engine();
             self.show_settings = false;
         } else {
             self.show_settings = open;
@@ -1104,6 +1115,61 @@ fn default_mapping_path() -> String {
         .join("mapeamento.json")
         .display()
         .to_string()
+}
+
+impl PatchViewer<'_> {
+    fn serial_controls(&mut self, node: NodeId, ui: &mut egui::Ui, snarl: &mut Snarl<PatchNode>) {
+        ui.horizontal(|ui| {
+            let mut open = snarl.get_node(node).is_some_and(|item| item.serial_open);
+            if theme::on_off_button(ui, &mut open, "", self.theme) {
+                let port_missing = snarl
+                    .get_node(node)
+                    .is_some_and(|item| item.port.trim().is_empty());
+                if open && port_missing {
+                    open = false;
+                    self.serial_notice =
+                        Some("Escolha a porta serial antes de ligar este nó.".into());
+                }
+                if let Some(item) = snarl.get_node_mut(node) {
+                    item.serial_open = open;
+                }
+                self.ports_dirty = true;
+            }
+            if ui.button("Atualizar portas").clicked() {
+                self.refresh_ports = true;
+            }
+        });
+    }
+}
+
+fn close_serial_patch(patch: &mut SavedPatch) {
+    for saved in &mut patch.nodes {
+        if saved.node.kind == NodeKind::Serial {
+            saved.node.serial_open = false;
+        }
+    }
+}
+
+fn close_serial_nodes(snarl: &mut Snarl<PatchNode>) {
+    let ids: Vec<NodeId> = snarl.nodes_pos_ids().map(|(id, _, _)| id).collect();
+    for id in ids {
+        if let Some(node) = snarl.get_node_mut(id) {
+            if node.kind == NodeKind::Serial {
+                node.serial_open = false;
+            }
+        }
+    }
+}
+
+fn engine_needed(patch: &SavedPatch) -> bool {
+    patch.nodes.iter().any(|saved| {
+        let node = &saved.node;
+        match node.kind {
+            NodeKind::Serial => node.serial_open && !node.port.trim().is_empty(),
+            NodeKind::MidiIn | NodeKind::MidiOut => !node.port.trim().is_empty(),
+            NodeKind::VirtualIn | NodeKind::VirtualOut | NodeKind::Rtp => true,
+        }
+    })
 }
 
 fn snarl_from_patch(patch: &SavedPatch) -> Snarl<PatchNode> {

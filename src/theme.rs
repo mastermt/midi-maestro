@@ -398,7 +398,9 @@ fn plain_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, theme: &ThemeSett
             6.0,
             ThemeColors::color(theme.colors.button_text),
         );
-        ui.label(label);
+        if !label.is_empty() {
+            ui.label(label);
+        }
         response.on_hover_text(if *on { "Ligado" } else { "Desligado" });
     });
 }
@@ -449,7 +451,9 @@ fn prophet_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, theme: &ThemeSe
             FontId::proportional(11.0),
             ThemeColors::color(theme.colors.text),
         );
-        ui.label(label);
+        if !label.is_empty() {
+            ui.label(label);
+        }
         response.on_hover_text(if *on {
             "Ligado. Clique para desligar."
         } else {
