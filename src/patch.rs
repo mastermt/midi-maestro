@@ -52,7 +52,7 @@ impl NodeKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PatchNode {
     pub id: u64,
     pub kind: NodeKind,
@@ -114,6 +114,66 @@ impl PatchNode {
     /// O modo cliente só convida quando há um endereço.
     pub fn rtp_invites(&self) -> bool {
         self.rtp_client && !self.rtp_host.trim().is_empty()
+    }
+
+    /// Mapeamento antigo não gravava o modo: endereço preenchido era cliente.
+    /// Porta ímpar vira a porta par do mesmo par.
+    fn adopt_saved_rtp(&mut self, legacy_mode: bool) {
+        if self.kind != NodeKind::Rtp {
+            return;
+        }
+        if legacy_mode && !self.rtp_host.trim().is_empty() {
+            self.rtp_client = true;
+        }
+        self.rtp_port = crate::rtp::saved_control_port(self.rtp_port);
+    }
+}
+
+#[derive(Deserialize)]
+struct PatchNodeFile {
+    id: u64,
+    kind: NodeKind,
+    name: String,
+    #[serde(default)]
+    port: String,
+    #[serde(default = "default_baud")]
+    baud_rate: u32,
+    #[serde(default)]
+    expanded: bool,
+    #[serde(default)]
+    serial_open: bool,
+    #[serde(default)]
+    rules: Vec<MapRule>,
+    #[serde(default)]
+    rtp_host: String,
+    #[serde(default = "default_rtp_port")]
+    rtp_port: u16,
+    #[serde(default = "default_rtp_port")]
+    rtp_remote_port: u16,
+    #[serde(default)]
+    rtp_client: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for PatchNode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let file = PatchNodeFile::deserialize(deserializer)?;
+        let legacy_mode = file.rtp_client.is_none();
+        let mut node = Self {
+            id: file.id,
+            kind: file.kind,
+            name: file.name,
+            port: file.port,
+            baud_rate: file.baud_rate,
+            expanded: file.expanded,
+            serial_open: file.serial_open,
+            rules: file.rules,
+            rtp_host: file.rtp_host,
+            rtp_port: file.rtp_port,
+            rtp_remote_port: file.rtp_remote_port,
+            rtp_client: file.rtp_client.unwrap_or(false),
+        };
+        node.adopt_saved_rtp(legacy_mode);
+        Ok(node)
     }
 }
 
@@ -269,6 +329,26 @@ mod tests {
         )
         .unwrap();
         assert!(!loaded.serial_open);
+    }
+
+    #[test]
+    fn an_old_rtp_node_with_a_host_becomes_a_client() {
+        let loaded: PatchNode = serde_json::from_str(
+            r#"{"id":3,"kind":"rtp","name":"RTP-MIDI 1","rtp_host":"192.168.1.50","rtp_port":5005,"rtp_remote_port":5004}"#,
+        )
+        .unwrap();
+        assert!(loaded.rtp_client);
+        assert_eq!(loaded.rtp_port, 5004);
+    }
+
+    #[test]
+    fn a_saved_server_keeps_its_host_without_becoming_a_client() {
+        let loaded: PatchNode = serde_json::from_str(
+            r#"{"id":3,"kind":"rtp","name":"RTP-MIDI 1","rtp_host":"192.168.1.50","rtp_port":5004,"rtp_remote_port":5004,"rtp_client":false}"#,
+        )
+        .unwrap();
+        assert!(!loaded.rtp_client);
+        assert_eq!(loaded.rtp_host, "192.168.1.50");
     }
 
     #[test]

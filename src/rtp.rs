@@ -117,6 +117,20 @@ impl PortAllocator {
     }
 }
 
+/// Porta de controle salva por uma versão que aceitava número ímpar.
+/// O par passa a começar na porta par imediatamente anterior.
+pub fn saved_control_port(port: u16) -> u16 {
+    if !(1024..=65535).contains(&port) {
+        return port;
+    }
+    let port = port.min(65534);
+    if port % 2 == 1 {
+        port - 1
+    } else {
+        port
+    }
+}
+
 pub fn validate_control_port(port: u16) -> Result<(), String> {
     if !(1024..=65534).contains(&port) {
         return Err("A porta de controle precisa ficar entre 1024 e 65534.".into());
@@ -843,6 +857,13 @@ mod tests {
         assert!(validate_control_port(5005).is_err());
         assert!(validate_control_port(5010).is_ok());
         assert!(validate_control_port(1023).is_err());
+    }
+
+    #[test]
+    fn a_saved_odd_port_moves_to_the_even_control_port() {
+        assert_eq!(saved_control_port(5005), 5004);
+        assert_eq!(saved_control_port(5004), 5004);
+        assert_eq!(saved_control_port(0), 0);
     }
 
     #[test]

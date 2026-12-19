@@ -1249,9 +1249,7 @@ impl SerialMidiApp {
             if node.kind != NodeKind::Rtp {
                 continue;
             }
-            if !node.rtp_host.trim().is_empty() {
-                node.rtp_client = true;
-            }
+            node.rtp_port = midi_maestro::rtp::saved_control_port(node.rtp_port);
             self.rtp_ports.remember(node.rtp_port);
             self.rtp_edits.insert(node.id, node.rtp_port.to_string());
         }
