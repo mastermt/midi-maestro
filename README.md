@@ -56,6 +56,20 @@ cargo test
 cargo run --release
 ```
 
+### Windows
+
+O executável de 64 bits fica na release do repositório, no arquivo `serial-midi.exe` ou no zip `serial-midi-windows-x64.zip`. Não é preciso instalar o Rust para abrir o programa.
+
+Para gerar o executável a partir do Linux:
+
+```bash
+sudo apt-get install -y gcc-mingw-w64-x86-64
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+O arquivo gerado é `target/x86_64-pc-windows-gnu/release/serial-midi.exe`.
+
 ## Uso
 
 1. Conecte o dispositivo serial.
