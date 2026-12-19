@@ -4,6 +4,7 @@
 
 pub mod bridge;
 pub mod describe;
+pub mod mapping;
 pub mod parser;
 pub mod settings;
 

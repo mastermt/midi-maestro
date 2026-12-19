@@ -8,7 +8,8 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
 
 - Lista portas seriais e permite abrir ou fechar a porta.
 - Escolhe a taxa em baud. O padrão é 115200, 8 bits, sem paridade, 1 bit de parada e sem controle de fluxo.
-- Escolhe uma porta MIDI de entrada e outra de saída.
+- Escolhe uma porta MIDI de entrada e até 16 portas de saída.
+- Em cada saída, uma lista de regras pode ser combinada: transpor notas em até 12 semitons, deslocar oitavas, deixar de copiar um controle como o sustain, trocar o número de um controle, trocar o canal ou bloquear um tipo de mensagem.
 - Encaminha nos dois sentidos:
   - bytes da serial são montados em mensagens MIDI, inclusive com status corrente;
   - mensagens de tempo real (`0xF8`–`0xFE`) seguem na hora, mesmo no meio de outra mensagem;

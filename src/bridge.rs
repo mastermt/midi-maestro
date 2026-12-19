@@ -1,6 +1,7 @@
 //! Encaminhamento bidirecional entre a porta serial e as portas MIDI.
 
 use crate::describe::describe_midi;
+use crate::mapping::{apply_rules, MidiOutputRoute};
 use crate::parser::{ParseEvent, SerialMidiParser};
 use crate::settings::{FlowControl, Parity, Settings};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
@@ -24,10 +25,11 @@ pub enum BridgeEvent {
 pub struct BridgeConfig {
     pub serial_port: Option<String>,
     pub midi_in: Option<String>,
-    pub midi_out: Option<String>,
     pub settings: Settings,
     /// Pode ser alterado enquanto a ponte está ligada.
     pub debug: Arc<AtomicBool>,
+    /// Saídas e regras. As regras valem na hora; trocar a porta reabre a ponte.
+    pub outputs: Arc<Mutex<Vec<MidiOutputRoute>>>,
 }
 
 pub struct Bridge {
@@ -78,20 +80,42 @@ impl Bridge {
             let _ = port;
         }
 
-        let midi_out = if let Some(name) = config.midi_out.as_deref().filter(|name| !name.is_empty())
-        {
-            Some(Arc::new(Mutex::new(open_midi_out(name)?)))
-        } else {
-            None
-        };
+        let routes = config
+            .outputs
+            .lock()
+            .map(|routes| routes.clone())
+            .unwrap_or_default();
+        let mut opened = Vec::new();
+        for route in routes.iter().filter(|route| route.enabled && !route.port.is_empty()) {
+            if opened.iter().any(|(port, _)| port == &route.port) {
+                continue;
+            }
+            match open_midi_out(&route.port) {
+                Ok(connection) => {
+                    let _ = tx.send(BridgeEvent::Status(stamp(
+                        started,
+                        &format!("Saída MIDI aberta: {}", route.port),
+                    )));
+                    opened.push((route.port.clone(), connection));
+                }
+                Err(err) => {
+                    let _ = tx.send(BridgeEvent::Status(stamp(
+                        started,
+                        &format!("Falha ao abrir {}: {err}", route.port),
+                    )));
+                }
+            }
+        }
+        let midi_outs = Arc::new(Mutex::new(opened));
 
         if let (Some(serial_port), Some(_)) = (serial.clone(), config.serial_port.as_ref()) {
             let tx = tx.clone();
             let stop = stop.clone();
-            let midi_out = midi_out.clone();
+            let midi_outs = midi_outs.clone();
+            let outputs = config.outputs.clone();
             let debug = config.debug.clone();
             threads.push(thread::spawn(move || {
-                serial_reader(serial_port, midi_out, tx, stop, started, debug);
+                serial_reader(serial_port, midi_outs, outputs, tx, stop, started, debug);
             }));
         }
 
@@ -136,7 +160,8 @@ impl Drop for Bridge {
 
 fn serial_reader(
     serial: Arc<Mutex<Box<dyn SerialPort>>>,
-    midi_out: Option<Arc<Mutex<MidiOutputConnection>>>,
+    midi_outs: Arc<Mutex<Vec<(String, MidiOutputConnection)>>>,
+    outputs: Arc<Mutex<Vec<MidiOutputRoute>>>,
     tx: Sender<BridgeEvent>,
     stop: Arc<AtomicBool>,
     started: Instant,
@@ -169,13 +194,14 @@ fn serial_reader(
                                     ),
                                 )));
                             }
-                            if let Some(output) = midi_out.as_ref() {
-                                if let Ok(mut connection) = output.lock() {
-                                    if connection.send(&message).is_ok() {
-                                        let _ = tx.send(BridgeEvent::MidiOutActivity);
-                                    }
-                                }
-                            }
+                            send_to_outputs(
+                                &message,
+                                &midi_outs,
+                                &outputs,
+                                &tx,
+                                started,
+                                debug.load(Ordering::Relaxed),
+                            );
                         }
                         ParseEvent::DebugText(text) => {
                             let _ = tx.send(BridgeEvent::Status(stamp(
@@ -318,6 +344,51 @@ pub fn list_midi_outputs() -> Result<Vec<String>, String> {
         .iter()
         .filter_map(|port| output.port_name(port).ok())
         .collect())
+}
+
+fn send_to_outputs(
+    message: &[u8],
+    midi_outs: &Arc<Mutex<Vec<(String, MidiOutputConnection)>>>,
+    outputs: &Arc<Mutex<Vec<MidiOutputRoute>>>,
+    tx: &Sender<BridgeEvent>,
+    started: Instant,
+    debug: bool,
+) {
+    let routes = outputs.lock().map(|routes| routes.clone()).unwrap_or_default();
+    let Ok(mut connections) = midi_outs.lock() else {
+        return;
+    };
+    let mut sent = false;
+    for route in routes.iter().filter(|route| route.enabled && !route.port.is_empty()) {
+        let Some(mapped) = apply_rules(message, &route.rules) else {
+            if debug {
+                let _ = tx.send(BridgeEvent::Debug(stamp(
+                    started,
+                    &format!("{}: mensagem bloqueada  [{}]", route.port, hex_bytes(message)),
+                )));
+            }
+            continue;
+        };
+        if let Some((_, connection)) = connections.iter_mut().find(|(port, _)| port == &route.port) {
+            if connection.send(&mapped).is_ok() {
+                sent = true;
+                if debug && mapped != message {
+                    let _ = tx.send(BridgeEvent::Debug(stamp(
+                        started,
+                        &format!(
+                            "{}: {}  [{}]",
+                            route.port,
+                            describe_midi(&mapped),
+                            hex_bytes(&mapped)
+                        ),
+                    )));
+                }
+            }
+        }
+    }
+    if sent {
+        let _ = tx.send(BridgeEvent::MidiOutActivity);
+    }
 }
 
 fn stamp(started: Instant, message: &str) -> String {

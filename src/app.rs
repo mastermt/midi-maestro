@@ -1,10 +1,13 @@
 use serial_midi::bridge::{
     list_midi_inputs, list_midi_outputs, list_serial_ports, Bridge, BridgeConfig, BridgeEvent,
 };
+use serial_midi::mapping::{
+    default_rule, MapRule, MidiOutputRoute, RuleTemplate, VoiceKind, MAX_MIDI_OUTPUTS,
+};
 use serial_midi::settings::{FlowControl, Parity, Settings, BAUD_RATES};
 use eframe::egui::{self, Color32, RichText};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const NOT_CONNECTED: &str = "(não conectado)";
@@ -24,15 +27,21 @@ pub struct SerialMidiApp {
     midi_out_lit_until: Option<Instant>,
     last_error: Option<String>,
     debug_enabled: Arc<AtomicBool>,
+    output_routes: Arc<Mutex<Vec<MidiOutputRoute>>>,
+    show_maps: bool,
 }
 
 impl SerialMidiApp {
     pub fn new() -> Self {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        settings.normalize_outputs();
         let debug_enabled = Arc::new(AtomicBool::new(settings.debug));
+        let output_routes = Arc::new(Mutex::new(settings.midi_outputs.clone()));
         let mut app = Self {
             settings,
             debug_enabled,
+            output_routes,
+            show_maps: false,
             bridge_on: false,
             serial_ports: Vec::new(),
             midi_ins: Vec::new(),
@@ -77,8 +86,16 @@ impl SerialMidiApp {
     }
 
     fn persist(&mut self) {
+        self.settings.normalize_outputs();
+        self.sync_routes();
         if let Err(err) = self.settings.save() {
             self.last_error = Some(err);
+        }
+    }
+
+    fn sync_routes(&mut self) {
+        if let Ok(mut routes) = self.output_routes.lock() {
+            *routes = self.settings.midi_outputs.clone();
         }
     }
 
@@ -89,8 +106,12 @@ impl SerialMidiApp {
         }
         let serial = empty_to_none(&self.settings.last_serial_port);
         let midi_in = empty_to_none(&self.settings.last_midi_in);
-        let midi_out = empty_to_none(&self.settings.last_midi_out);
-        if serial.is_none() && midi_in.is_none() && midi_out.is_none() {
+        let has_output = self
+            .settings
+            .midi_outputs
+            .iter()
+            .any(|route| route.enabled && !route.port.is_empty());
+        if serial.is_none() && midi_in.is_none() && !has_output {
             self.bridge_on = false;
             self.push_log("Escolha ao menos uma porta antes de ligar a ponte.".into());
             return;
@@ -98,12 +119,13 @@ impl SerialMidiApp {
         self.log.clear();
         self.debug_enabled
             .store(self.settings.debug, Ordering::Relaxed);
+        self.sync_routes();
         match Bridge::start(BridgeConfig {
             serial_port: serial,
             midi_in,
-            midi_out,
             settings: self.settings.clone(),
             debug: self.debug_enabled.clone(),
+            outputs: self.output_routes.clone(),
         }) {
             Ok(bridge) => self.bridge = Some(bridge),
             Err(err) => {
@@ -239,18 +261,18 @@ impl eframe::App for SerialMidiApp {
 
                 columns[1].group(|ui| {
                     ui.label("MIDI Out  (serial → MIDI)");
-                    let previous_out = self.settings.last_midi_out.clone();
+                    let active = self
+                        .settings
+                        .midi_outputs
+                        .iter()
+                        .filter(|route| route.enabled && !route.port.is_empty())
+                        .count();
                     ui.horizontal(|ui| {
-                        port_combo(
-                            ui,
-                            "midi-out",
-                            &mut self.settings.last_midi_out,
-                            &self.midi_outs,
-                        );
+                        ui.label(format!("{active} de {} saídas", MAX_MIDI_OUTPUTS));
                         led(ui, lit(self.midi_out_lit_until));
                     });
-                    if self.settings.last_midi_out != previous_out {
-                        changed = true;
+                    if ui.button("Saídas e mapas...").clicked() {
+                        self.show_maps = true;
                     }
 
                     ui.add_space(6.0);
@@ -310,6 +332,9 @@ impl eframe::App for SerialMidiApp {
             }
         });
 
+        if self.show_maps {
+            self.maps_window(ui.ctx());
+        }
         if self.show_settings {
             self.settings_window(ui.ctx());
         }
@@ -325,6 +350,89 @@ impl eframe::App for SerialMidiApp {
 }
 
 impl SerialMidiApp {
+    fn maps_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut ports_changed = false;
+        let mut rules_changed = false;
+        egui::Window::new("Saídas MIDI e mapas")
+            .open(&mut open)
+            .default_size([720.0, 520.0])
+            .show(ctx, |ui| {
+                ui.label("A serial pode ser copiada para até 16 saídas. Cada saída tem uma lista de regras, aplicadas em ordem, como no Data Mapping do MIDI-OX.");
+                ui.label("Transposição e oitavas se somam. Notas fora de 0–127 não são copiadas. Sustain é o controle 64.");
+                ui.add_space(6.0);
+                if self.settings.midi_outputs.len() < MAX_MIDI_OUTPUTS
+                    && ui.button("Adicionar saída").clicked()
+                {
+                    self.settings.midi_outputs.push(MidiOutputRoute::default());
+                    ports_changed = true;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut remove_output = None;
+                    for (index, route) in self.settings.midi_outputs.iter_mut().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .checkbox(&mut route.enabled, format!("Saída {}", index + 1))
+                                    .changed()
+                                {
+                                    ports_changed = true;
+                                }
+                                let previous = route.port.clone();
+                                port_combo(
+                                    ui,
+                                    &format!("map-out-{index}"),
+                                    &mut route.port,
+                                    &self.midi_outs,
+                                );
+                                if route.port != previous {
+                                    ports_changed = true;
+                                }
+                                if ui.button("Remover").clicked() {
+                                    remove_output = Some(index);
+                                }
+                            });
+                            let mut remove_rule = None;
+                            for (rule_index, rule) in route.rules.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{}. {}", rule_index + 1, rule.label()));
+                                    if edit_rule(ui, index, rule_index, rule) {
+                                        rules_changed = true;
+                                    }
+                                    if ui.button("Tirar").clicked() {
+                                        remove_rule = Some(rule_index);
+                                    }
+                                });
+                            }
+                            if let Some(rule_index) = remove_rule {
+                                route.rules.remove(rule_index);
+                                rules_changed = true;
+                            }
+                            ui.horizontal(|ui| {
+                                for template in RuleTemplate::ALL {
+                                    if ui.button(template.label()).clicked() {
+                                        route.rules.push(default_rule(template));
+                                        rules_changed = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    if let Some(index) = remove_output {
+                        self.settings.midi_outputs.remove(index);
+                        ports_changed = true;
+                    }
+                });
+            });
+        self.show_maps = open;
+        if ports_changed || rules_changed {
+            self.persist();
+        }
+        if ports_changed && self.bridge_on {
+            self.restart_bridge();
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut apply = false;
@@ -423,6 +531,82 @@ impl SerialMidiApp {
                 ui.label("Não é o projeto original Hairless MIDI<->Serial Bridge.");
             });
         self.show_about = open;
+    }
+}
+
+fn edit_rule(ui: &mut egui::Ui, output: usize, rule: usize, item: &mut MapRule) -> bool {
+    let id = format!("rule-{output}-{rule}");
+    match item {
+        MapRule::Transpose { semitones } => ui
+            .add(egui::DragValue::new(semitones).range(-12..=12).suffix(" semitons"))
+            .changed(),
+        MapRule::Octave { octaves } => ui
+            .add(egui::DragValue::new(octaves).range(-4..=4).suffix(" oitavas"))
+            .changed(),
+        MapRule::BlockController { controller } => {
+            let mut value = i32::from(*controller);
+            let changed = ui
+                .add(egui::DragValue::new(&mut value).range(0..=127).prefix("CC "))
+                .changed();
+            *controller = value as u8;
+            if *controller == 64 {
+                ui.label("sustain");
+            }
+            changed
+        }
+        MapRule::RemapController { from, to } => {
+            let mut from_value = i32::from(*from);
+            let mut to_value = i32::from(*to);
+            let changed_from = ui
+                .add(egui::DragValue::new(&mut from_value).range(0..=127).prefix("de CC "))
+                .changed();
+            let changed_to = ui
+                .add(egui::DragValue::new(&mut to_value).range(0..=127).prefix("para CC "))
+                .changed();
+            *from = from_value as u8;
+            *to = to_value as u8;
+            changed_from || changed_to
+        }
+        MapRule::RemapChannel { from, to } => {
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(format!("{id}-from"))
+                .selected_text(if *from == 0 {
+                    "qualquer canal".to_string()
+                } else {
+                    format!("canal {from}")
+                })
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(from, 0, "qualquer canal").changed();
+                    for channel in 1..=16 {
+                        changed |= ui
+                            .selectable_value(from, channel, format!("canal {channel}"))
+                            .changed();
+                    }
+                });
+            let mut to_value = i32::from(*to);
+            changed |= ui
+                .add(egui::DragValue::new(&mut to_value).range(1..=16).prefix("para "))
+                .changed();
+            *to = to_value as u8;
+            changed
+        }
+        MapRule::BlockKind { message } => {
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(format!("{id}-kind"))
+                .selected_text(message.label())
+                .show_ui(ui, |ui| {
+                    for kind in [
+                        VoiceKind::Note,
+                        VoiceKind::Control,
+                        VoiceKind::Program,
+                        VoiceKind::PitchBend,
+                        VoiceKind::Aftertouch,
+                    ] {
+                        changed |= ui.selectable_value(message, kind, kind.label()).changed();
+                    }
+                });
+            changed
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 //! Preferências persistidas em JSON no diretório de configuração do usuário.
 
+use crate::mapping::MidiOutputRoute;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ pub struct Settings {
     pub last_serial_port: String,
     pub last_midi_in: String,
     pub last_midi_out: String,
+    #[serde(default)]
+    pub midi_outputs: Vec<MidiOutputRoute>,
     pub baud_rate: u32,
     pub data_bits: u8,
     pub parity: Parity,
@@ -45,6 +48,7 @@ impl Default for Settings {
             last_serial_port: String::new(),
             last_midi_in: String::new(),
             last_midi_out: String::new(),
+            midi_outputs: vec![MidiOutputRoute::default()],
             baud_rate: 115_200,
             data_bits: 8,
             parity: Parity::None,
@@ -64,7 +68,9 @@ impl Settings {
         let Ok(text) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_default()
+        let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
+        settings.normalize_outputs();
+        settings
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -76,6 +82,20 @@ impl Settings {
         }
         let text = serde_json::to_string_pretty(self).map_err(|err| err.to_string())?;
         fs::write(path, text).map_err(|err| err.to_string())
+    }
+
+    pub fn normalize_outputs(&mut self) {
+        if self.midi_outputs.is_empty() {
+            self.midi_outputs.push(MidiOutputRoute {
+                port: self.last_midi_out.clone(),
+                enabled: true,
+                rules: Vec::new(),
+            });
+        }
+        self.midi_outputs.truncate(crate::mapping::MAX_MIDI_OUTPUTS);
+        if let Some(first) = self.midi_outputs.first() {
+            self.last_midi_out = first.port.clone();
+        }
     }
 
     pub fn reset_serial_defaults(&mut self) {
