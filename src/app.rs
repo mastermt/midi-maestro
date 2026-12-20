@@ -324,6 +324,7 @@ impl SerialMidiApp {
 
     fn apply_loaded_mapping(&mut self, patch: midi_maestro::patch::SavedPatch, source: &str) {
         if self.engine.is_some() {
+            self.halt_playback();
             self.engine = None;
             self.push_log("Portas fechadas para abrir o mapeamento.".into());
         }
@@ -1183,7 +1184,11 @@ impl SerialMidiApp {
 
     fn start_recording(&mut self) {
         self.halt_playback();
-        if self.engine.is_none() {
+        let input_open = self
+            .engine
+            .as_ref()
+            .is_some_and(Engine::has_open_input);
+        if !input_open {
             let notice = "Abra uma porta de entrada antes de gravar.".to_string();
             self.last_error = Some(notice.clone());
             self.push_log(notice);

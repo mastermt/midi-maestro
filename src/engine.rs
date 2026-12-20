@@ -43,6 +43,7 @@ pub struct Engine {
     events: Receiver<EngineEvent>,
     rtp: HashMap<u64, Arc<RtpSession>>,
     play_tx: Sender<Vec<u8>>,
+    open_inputs: usize,
 }
 
 enum Sink {
@@ -67,6 +68,7 @@ impl Engine {
         let mut pending_virtual_outs: Vec<(u64, String)> = Vec::new();
         let mut threads = Vec::new();
         let mut serial_ports: HashMap<u64, Arc<Mutex<Box<dyn SerialPort>>>> = HashMap::new();
+        let mut open_inputs = 0usize;
 
         for saved in &config.patch.nodes {
             let node = &saved.node;
@@ -82,6 +84,7 @@ impl Engine {
                             let port = Arc::new(Mutex::new(port));
                             serial_ports.insert(node.id, port.clone());
                             sinks.insert(node.id, Sink::Serial(port.clone()));
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Serial aberta: {} a {} baud",
                                 node.port, node.baud_rate
@@ -120,6 +123,7 @@ impl Engine {
                     match open_midi_input(&node.port, node.id, midi_tx.clone(), events_tx.clone()) {
                         Ok(connection) => {
                             inputs.push(connection);
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Entrada MIDI aberta: {}",
                                 node.port
@@ -157,6 +161,7 @@ impl Engine {
                     }) {
                         Ok(connection) => {
                             virtual_ins.push(connection);
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Entrada virtual criada: {}",
                                 node.name
@@ -217,6 +222,7 @@ impl Engine {
                             let session = Arc::new(session);
                             sinks.insert(node.id, Sink::Rtp(session.clone()));
                             rtp.insert(node.id, session);
+                            open_inputs += 1;
                         }
                         Err(err) => {
                             let _ = events_tx.send(EngineEvent::Status(err));
@@ -291,6 +297,12 @@ impl Engine {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
+            // Entrega o que a reprodução ainda enfileirou, inclusive o corte das notas.
+            while let Ok(message) = play_rx.try_recv() {
+                for sink in sinks.values_mut() {
+                    let _ = deliver(sink, &message);
+                }
+            }
         }));
 
         let _ = (list_midi_inputs, list_midi_outputs, serial_ports);
@@ -303,7 +315,12 @@ impl Engine {
             events: events_rx,
             rtp,
             play_tx,
+            open_inputs,
         })
+    }
+
+    pub fn has_open_input(&self) -> bool {
+        self.open_inputs > 0
     }
 
     pub fn playback_sender(&self) -> Sender<Vec<u8>> {
