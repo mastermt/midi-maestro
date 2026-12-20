@@ -29,28 +29,78 @@ pub fn encode(patch: &SavedPatch) -> Result<String, String> {
 }
 
 pub fn decode(text: &str) -> Result<SavedPatch, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|err| format!("o arquivo não é um JSON válido: {err}"))?;
+    let language = crate::i18n::current();
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|err| {
+        format!(
+            "{}: {err}",
+            crate::i18n::pick(
+                language,
+                "the file is not valid JSON",
+                "o arquivo não é um JSON válido",
+                "el archivo no es un JSON válido",
+            )
+        )
+    })?;
     let patch = if value.get("format").is_some() || value.get("patch").is_some() {
-        let file: MappingFile = serde_json::from_value(value)
-            .map_err(|err| format!("o arquivo de mapeamento está incompleto: {err}"))?;
+        let file: MappingFile = serde_json::from_value(value).map_err(|err| {
+            format!(
+                "{}: {err}",
+                crate::i18n::pick(
+                    language,
+                    "the mapping file is incomplete",
+                    "o arquivo de mapeamento está incompleto",
+                    "el archivo de mapeo está incompleto",
+                )
+            )
+        })?;
         if file.format != FORMAT {
-            return Err("este arquivo não é um mapeamento do MIDI Maestro".into());
+            return Err(not_mapping(language));
         }
         if file.version != VERSION {
             return Err(format!(
-                "este mapeamento usa a versão {}, e este programa lê a versão {VERSION}",
-                file.version
+                "{} {}, {} {VERSION}",
+                crate::i18n::pick(
+                    language,
+                    "this mapping uses version",
+                    "este mapeamento usa a versão",
+                    "este mapeo usa la versión",
+                ),
+                file.version,
+                crate::i18n::pick(
+                    language,
+                    "and this program reads version",
+                    "e este programa lê a versão",
+                    "y este programa lee la versión",
+                ),
             ));
         }
         file.patch
     } else if is_bare_patch(&value) {
-        serde_json::from_value(value)
-            .map_err(|err| format!("o arquivo não contém um mapeamento: {err}"))?
+        serde_json::from_value(value).map_err(|err| {
+            format!(
+                "{}: {err}",
+                crate::i18n::pick(
+                    language,
+                    "the file does not contain a mapping",
+                    "o arquivo não contém um mapeamento",
+                    "el archivo no contiene un mapeo",
+                )
+            )
+        })?
     } else {
-        return Err("este arquivo não é um mapeamento do MIDI Maestro".into());
+        return Err(not_mapping(language));
     };
     prepare(patch)
+}
+
+fn not_mapping(language: crate::i18n::Language) -> String {
+    crate::i18n::pick(
+        language,
+        "this file is not a MIDI Maestro mapping",
+        "este arquivo não é um mapeamento do MIDI Maestro",
+        "este archivo no es un mapeo de MIDI Maestro",
+    )
+    .into()
 }
 
 pub fn save_to_path(path: &Path, patch: &SavedPatch) -> Result<(), String> {
@@ -60,12 +110,31 @@ pub fn save_to_path(path: &Path, patch: &SavedPatch) -> Result<(), String> {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
     }
-    fs::write(path, text).map_err(|err| format!("não foi possível gravar o mapeamento: {err}"))
+    fs::write(path, text).map_err(|err| {
+        format!(
+            "{}: {err}",
+            crate::i18n::pick(
+                crate::i18n::current(),
+                "could not write the mapping",
+                "não foi possível gravar o mapeamento",
+                "no se pudo guardar el mapeo",
+            )
+        )
+    })
 }
 
 pub fn load_from_path(path: &Path) -> Result<SavedPatch, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|err| format!("não foi possível ler o mapeamento: {err}"))?;
+    let text = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "{}: {err}",
+            crate::i18n::pick(
+                crate::i18n::current(),
+                "could not read the mapping",
+                "não foi possível ler o mapeamento",
+                "no se pudo leer el mapeo",
+            )
+        )
+    })?;
     decode(&text)
 }
 
@@ -91,31 +160,63 @@ fn is_bare_patch(value: &serde_json::Value) -> bool {
 }
 
 fn prepare(mut patch: SavedPatch) -> Result<SavedPatch, String> {
+    let language = crate::i18n::current();
     let mut ids = HashSet::new();
     let mut counts = [0usize; 6];
     let mut max_id = 0u64;
     for saved in &patch.nodes {
         let node = &saved.node;
         if node.id == 0 {
-            return Err("há um nó sem identificador".into());
+            return Err(crate::i18n::pick(
+                language,
+                "a node has no identifier",
+                "há um nó sem identificador",
+                "hay un nodo sin identificador",
+            )
+            .into());
         }
         if !ids.insert(node.id) {
-            return Err(format!("o nó {} aparece mais de uma vez", node.id));
+            return Err(format!(
+                "{} {}{}",
+                crate::i18n::pick(language, "node", "o nó", "el nodo"),
+                node.id,
+                crate::i18n::pick(
+                    language,
+                    " appears more than once",
+                    " aparece mais de uma vez",
+                    " aparece más de una vez",
+                )
+            ));
         }
         max_id = max_id.max(node.id);
         let index = NodeKind::PALETTE
             .iter()
             .position(|kind| *kind == node.kind)
-            .ok_or_else(|| "há um tipo de nó desconhecido".to_string())?;
+            .ok_or_else(|| {
+                crate::i18n::pick(
+                    language,
+                    "a node type is unknown",
+                    "há um tipo de nó desconhecido",
+                    "hay un tipo de nodo desconocido",
+                )
+                .to_string()
+            })?;
         counts[index] += 1;
         if counts[index] > MAX_NODES_PER_KIND {
             return Err(format!(
-                "há mais de {MAX_NODES_PER_KIND} nós de {}",
-                node.kind.title()
+                "{} {MAX_NODES_PER_KIND} {} {}",
+                crate::i18n::pick(language, "there are more than", "há mais de", "hay más de"),
+                crate::i18n::pick(language, "nodes of", "nós de", "nodos de"),
+                node.kind.title_in(language)
             ));
         }
         if !saved.x.is_finite() || !saved.y.is_finite() {
-            return Err(format!("o nó {} tem uma posição inválida", node.id));
+            return Err(format!(
+                "{} {} {}",
+                crate::i18n::pick(language, "node", "o nó", "el nodo"),
+                node.id,
+                crate::i18n::pick(language, "has an invalid position", "tem uma posição inválida", "tiene una posición inválida")
+            ));
         }
         validate_node(node)?;
     }
@@ -123,15 +224,29 @@ fn prepare(mut patch: SavedPatch) -> Result<SavedPatch, String> {
     let mut accepted = Vec::new();
     for wire in &patch.wires {
         let Some(from) = patch.node(wire.from) else {
-            return Err(format!("um cabo sai do nó {}, que não existe", wire.from));
+            return Err(format!(
+                "{} {} {}",
+                crate::i18n::pick(language, "a cable leaves node", "um cabo sai do nó", "un cable sale del nodo"),
+                wire.from,
+                crate::i18n::pick(language, "which does not exist", "que não existe", "que no existe")
+            ));
         };
         let Some(to) = patch.node(wire.to) else {
-            return Err(format!("um cabo chega ao nó {}, que não existe", wire.to));
+            return Err(format!(
+                "{} {} {}",
+                crate::i18n::pick(language, "a cable reaches node", "um cabo chega ao nó", "un cable llega al nodo"),
+                wire.to,
+                crate::i18n::pick(language, "which does not exist", "que não existe", "que no existe")
+            ));
         };
         connection_allowed(from, to, &accepted).map_err(|reason| {
             format!(
-                "o cabo de {} para {} não pode ser aberto: {reason}",
-                wire.from, wire.to
+                "{} {} {} {}: {}",
+                crate::i18n::pick(language, "the cable from", "o cabo de", "el cable de"),
+                wire.from,
+                crate::i18n::pick(language, "to", "para", "a"),
+                wire.to,
+                crate::i18n::connect_reason(language, reason)
             )
         })?;
         accepted.push(*wire);
@@ -144,38 +259,77 @@ fn prepare(mut patch: SavedPatch) -> Result<SavedPatch, String> {
 }
 
 fn validate_node(node: &crate::patch::PatchNode) -> Result<(), String> {
+    let language = crate::i18n::current();
     if node.kind == NodeKind::Serial && !BAUD_RATES.contains(&node.baud_rate) {
         return Err(format!(
-            "o nó {} usa uma taxa serial que este programa não oferece",
-            node.id
+            "{} {} {}",
+            crate::i18n::pick(language, "node", "o nó", "el nodo"),
+            node.id,
+            crate::i18n::pick(
+                language,
+                "uses a serial baud rate this program does not offer",
+                "usa uma taxa serial que este programa não oferece",
+                "usa una velocidad serial que este programa no ofrece",
+            )
         ));
     }
     if node.kind == NodeKind::Rtp && (node.rtp_port == 0 || node.rtp_remote_port == 0) {
-        return Err(format!("o nó {} tem uma porta RTP-MIDI inválida", node.id));
+        return Err(format!(
+            "{} {} {}",
+            crate::i18n::pick(language, "node", "o nó", "el nodo"),
+            node.id,
+            crate::i18n::pick(
+                language,
+                "has an invalid RTP-MIDI port",
+                "tem uma porta RTP-MIDI inválida",
+                "tiene un puerto RTP-MIDI inválido",
+            )
+        ));
     }
     for rule in &node.rules {
-        validate_rule(rule).map_err(|reason| format!("o nó {}: {reason}", node.id))?;
+        validate_rule(rule).map_err(|reason| format!("{} {}: {reason}", crate::i18n::pick(language, "node", "o nó", "el nodo"), node.id))?;
     }
     Ok(())
 }
 
 fn validate_rule(rule: &MapRule) -> Result<(), String> {
+    let language = crate::i18n::current();
     match rule {
-        MapRule::Transpose { semitones } if !(-12..=12).contains(semitones) => {
-            Err("a transposição precisa ficar entre -12 e 12 semitons".into())
-        }
-        MapRule::Octave { octaves } if !(-4..=4).contains(octaves) => {
-            Err("o deslocamento de oitava precisa ficar entre -4 e 4".into())
-        }
-        MapRule::BlockController { controller } if *controller > 127 => {
-            Err("o controle precisa ficar entre 0 e 127".into())
-        }
-        MapRule::RemapController { from, to } if *from > 127 || *to > 127 => {
-            Err("o controle precisa ficar entre 0 e 127".into())
-        }
-        MapRule::RemapChannel { from, to } if *from > 16 || !(1..=16).contains(to) => {
-            Err("o canal precisa ficar entre 1 e 16".into())
-        }
+        MapRule::Transpose { semitones } if !(-12..=12).contains(semitones) => Err(crate::i18n::pick(
+            language,
+            "transpose must stay between -12 and 12 semitones",
+            "a transposição precisa ficar entre -12 e 12 semitons",
+            "la transposición debe quedar entre -12 y 12 semitonos",
+        )
+        .into()),
+        MapRule::Octave { octaves } if !(-4..=4).contains(octaves) => Err(crate::i18n::pick(
+            language,
+            "the octave shift must stay between -4 and 4",
+            "o deslocamento de oitava precisa ficar entre -4 e 4",
+            "el desplazamiento de octava debe quedar entre -4 y 4",
+        )
+        .into()),
+        MapRule::BlockController { controller } if *controller > 127 => Err(crate::i18n::pick(
+            language,
+            "the controller must stay between 0 and 127",
+            "o controle precisa ficar entre 0 e 127",
+            "el control debe quedar entre 0 y 127",
+        )
+        .into()),
+        MapRule::RemapController { from, to } if *from > 127 || *to > 127 => Err(crate::i18n::pick(
+            language,
+            "the controller must stay between 0 and 127",
+            "o controle precisa ficar entre 0 e 127",
+            "el control debe quedar entre 0 y 127",
+        )
+        .into()),
+        MapRule::RemapChannel { from, to } if *from > 16 || !(1..=16).contains(to) => Err(crate::i18n::pick(
+            language,
+            "the channel must stay between 1 and 16",
+            "o canal precisa ficar entre 1 e 16",
+            "el canal debe quedar entre 1 y 16",
+        )
+        .into()),
         _ => Ok(()),
     }
 }
@@ -249,7 +403,7 @@ mod tests {
         let mut patch = sample_patch();
         patch.wires.push(SavedWire { from: 1, to: 9 });
         let err = encode(&patch).unwrap_err();
-        assert!(err.contains("não existe"));
+        assert!(err.contains("does not exist"));
     }
 
     #[test]
@@ -264,14 +418,14 @@ mod tests {
             patch,
         }).unwrap())
         .unwrap_err();
-        assert!(err.contains("ciclo"));
+        assert!(err.contains("cycle"));
     }
 
     #[test]
     fn an_unknown_format_is_rejected() {
         let text = r#"{"format":"outro","version":1,"patch":{"nodes":[],"wires":[]}}"#;
         let err = decode(text).unwrap_err();
-        assert!(err.contains("não é um mapeamento"));
+        assert!(err.contains("not a MIDI Maestro mapping"));
     }
 
     #[test]
@@ -285,7 +439,7 @@ mod tests {
         fs::write(&path, r#"{"title":"lista","items":[1,2,3]}"#).unwrap();
         let err = load_from_path(&path).unwrap_err();
         let _ = fs::remove_dir_all(&dir);
-        assert!(err.contains("não é um mapeamento"));
+        assert!(err.contains("not a MIDI Maestro mapping"));
         assert!(decode("{}").is_err());
         assert!(decode(r#"{"next_id":1,"wires":[]}"#).is_err());
     }

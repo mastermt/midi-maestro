@@ -38,18 +38,34 @@ const SYSEX7_END: u32 = 0x3;
 /// Converte uma mensagem MIDI 1.0 completa em um ou mais pacotes UMP do grupo 0.
 pub fn midi1_to_ump(message: &[u8]) -> Result<Vec<Ump>, &'static str> {
     if message.is_empty() {
-        return Err("mensagem MIDI vazia");
+        return Err(crate::i18n::t(
+            "empty MIDI message",
+            "mensagem MIDI vazia",
+            "mensaje MIDI vacío",
+        ));
     }
     if message[0] == 0xF0 {
         return sysex_to_ump(message);
     }
     let status = message[0];
-    let count = data_byte_count(status).ok_or("byte de status que não pode ser enviado sozinho")?;
+    let count = data_byte_count(status).ok_or(crate::i18n::t(
+        "status byte that cannot be sent on its own",
+        "byte de status que não pode ser enviado sozinho",
+        "byte de estado que no se puede enviar solo",
+    ))?;
     if message.len() != 1 + count {
-        return Err("mensagem MIDI com tamanho inesperado");
+        return Err(crate::i18n::t(
+            "MIDI message with an unexpected length",
+            "mensagem MIDI com tamanho inesperado",
+            "mensaje MIDI con un tamaño inesperado",
+        ));
     }
     if message[1..].iter().any(|&byte| byte >= 0x80) {
-        return Err("byte de dados inválido");
+        return Err(crate::i18n::t(
+            "invalid data byte",
+            "byte de dados inválido",
+            "byte de datos inválido",
+        ));
     }
     let d1 = message.get(1).copied().unwrap_or(0);
     let d2 = message.get(2).copied().unwrap_or(0);
@@ -80,7 +96,11 @@ fn sysex_to_ump(message: &[u8]) -> Result<Vec<Ump>, &'static str> {
     }
     let data = &message[1..message.len() - 1];
     if data.iter().any(|&byte| byte >= 0x80) {
-        return Err("SysEx com byte de status no meio");
+        return Err(crate::i18n::t(
+            "SysEx with a status byte in the middle",
+            "SysEx com byte de status no meio",
+            "SysEx con un byte de estado en el medio",
+        ));
     }
     if data.is_empty() {
         return Ok(vec![sysex7_packet(SYSEX7_COMPLETE, &[])]);

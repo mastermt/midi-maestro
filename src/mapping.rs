@@ -54,23 +54,33 @@ pub enum VoiceKind {
 
 impl MapRule {
     pub fn label(&self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(&self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Transpose { .. } => "Transpor notas",
-            Self::Octave { .. } => "Deslocar oitavas",
-            Self::BlockController { .. } => "Não copiar controle",
-            Self::RemapController { .. } => "Trocar controle",
-            Self::RemapChannel { .. } => "Trocar canal",
-            Self::BlockKind { .. } => "Não copiar tipo",
+            Self::Transpose { .. } => pick(language, "Transpose notes", "Transpor notas", "Transponer notas"),
+            Self::Octave { .. } => pick(language, "Shift octaves", "Deslocar oitavas", "Desplazar octavas"),
+            Self::BlockController { .. } => pick(language, "Do not copy controller", "Não copiar controle", "No copiar control"),
+            Self::RemapController { .. } => pick(language, "Change controller", "Trocar controle", "Cambiar control"),
+            Self::RemapChannel { .. } => pick(language, "Change channel", "Trocar canal", "Cambiar canal"),
+            Self::BlockKind { .. } => pick(language, "Do not copy type", "Não copiar tipo", "No copiar tipo"),
         }
     }
 }
 
 impl VoiceKind {
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Note => "Notas",
-            Self::Control => "Controles",
-            Self::Program => "Programa",
+            Self::Note => pick(language, "Notes", "Notas", "Notas"),
+            Self::Control => pick(language, "Controllers", "Controles", "Controles"),
+            Self::Program => pick(language, "Program", "Programa", "Programa"),
             Self::PitchBend => "Pitch bend",
             Self::Aftertouch => "Aftertouch",
         }
@@ -183,13 +193,18 @@ impl RuleTemplate {
     ];
 
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Transpose => "Transpor notas",
-            Self::Octave => "Deslocar oitavas",
-            Self::BlockController => "Não copiar controle",
-            Self::RemapController => "Trocar controle",
-            Self::RemapChannel => "Trocar canal",
-            Self::BlockKind => "Não copiar tipo",
+            Self::Transpose => pick(language, "Transpose notes", "Transpor notas", "Transponer notas"),
+            Self::Octave => pick(language, "Shift octaves", "Deslocar oitavas", "Desplazar octavas"),
+            Self::BlockController => pick(language, "Do not copy controller", "Não copiar controle", "No copiar control"),
+            Self::RemapController => pick(language, "Change controller", "Trocar controle", "Cambiar control"),
+            Self::RemapChannel => pick(language, "Change channel", "Trocar canal", "Cambiar canal"),
+            Self::BlockKind => pick(language, "Do not copy type", "Não copiar tipo", "No copiar tipo"),
         }
     }
 }

@@ -1,37 +1,41 @@
 # MIDI Maestro
 
-Aplicativo de desktop que liga portas seriais, portas MIDI, portas MIDI virtuais e RTP-MIDI. Serve para copiar mensagens de uma porta para várias outras, com alterações MIDI em cada destino. Também atende dispositivos como Arduinos que enviam e recebem MIDI pela serial.
+English · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
-Esta é uma reimplementação independente em Rust e [egui](https://github.com/emilk/egui). Ela segue o propósito da [Hairless MIDI<->Serial Bridge](https://github.com/projectgus/hairless-midiserial), de Angus Gratton, mas **não é esse projeto** e não reutiliza o código Qt/C++ original. O original está arquivado e é distribuído sob a GNU LGPL 2.1 ou posterior.
+Desktop app that connects serial ports, MIDI ports, virtual MIDI ports, and RTP-MIDI. It copies messages from one port to several others, with MIDI changes on each destination. It also serves devices such as Arduinos that send and receive MIDI over serial.
 
-## O que o programa faz
+This is an independent reimplementation in Rust and [egui](https://github.com/emilk/egui). It follows the purpose of [Hairless MIDI<->Serial Bridge](https://github.com/projectgus/hairless-midiserial) by Angus Gratton, but **it is not that project** and it does not reuse the original Qt/C++ code. The original is archived and distributed under the GNU LGPL 2.1 or later.
 
-- Mostra cada porta como um nó num quadro. Uma barra flutuante cria nós de serial, entrada MIDI, saída MIDI, entrada virtual, saída virtual e RTP-MIDI. Cada nó de entrada serial tem a chave que abre ou fecha aquela porta e o botão **Atualizar portas**.
-- Liga uma saída a uma entrada com um cabo. A mensagem que sai de um nó é copiada para todos os nós ligados a ele.
-- Aceita várias entradas e várias saídas ao mesmo tempo.
-- O botão de configuração amplia o nó e mostra a porta, a taxa serial ou o endereço de rede, além da lista de alterações MIDI já existente: transpor notas em até 12 semitons, deslocar oitavas, deixar de copiar um controle como o sustain, trocar o número de um controle, trocar o canal ou bloquear um tipo de mensagem.
-- As regras do nó de destino valem para o que chega nele, na ordem da lista.
-- Encaminha a serial nos dois sentidos:
-  - bytes da serial são montados em mensagens MIDI, inclusive com status corrente;
-  - mensagens de tempo real (`0xF8`–`0xFE`) seguem na hora, mesmo no meio de outra mensagem;
-  - SysEx vai até o byte `0xF7`;
-  - o quadro de depuração `{0xFF, 0, 0, tamanho, texto}` do ttymidi aparece no registro e não é enviado como MIDI.
-- Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, a saída virtual é criada pelo Windows MIDI Services, no Windows 11 25H2 ou mais recente, e não depende do loopMIDI. A entrada virtual no Windows ainda pede o driver do loopMIDI (`teVirtualMIDI64.dll`). Sem esse driver, crie a porta de entrada no loopMIDI e escolha-a num nó MIDI comum.
-- Abre uma sessão RTP-MIDI em cada nó. O primeiro nó usa as portas 5004 e 5005, e o seguinte usa o próximo par livre. O modo servidor aceita convites. O modo cliente informa o IP e a porta e usa **Conectar**. A porta de controle é par, e a de dados é a seguinte. **Aplicar** troca o par sem travar a janela. Esta sessão não envia diário de recuperação.
-- Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
-- O menu **Transcrição** abre um piano roll separado. **Gravar** guarda na memória as mensagens das entradas abertas, com o instante, a velocidade, a duração das notas e os controles da execução. **Parar** encerra a gravação. **Iniciar** reproduz a tomada nas saídas abertas e move o cursor no piano roll. **Salvar MIDI...** grava um arquivo `.mid`.
-- Guarda o grafo, as portas e as preferências.
-- O menu **Arquivo** salva o mapeamento atual num arquivo JSON e abre esse arquivo em outro computador. O arquivo leva os nós, os cabos, as portas escolhidas e as alterações MIDI. O tema e as outras preferências ficam só neste computador.
+The interface follows the operating system language. English, Brazilian Portuguese, and Spanish are supported. Any other language falls back to English. The **Language** menu can keep the system language or choose one of the three.
 
-O padrão da serial continua 115200, 8 bits, sem paridade, 1 bit de parada e sem controle de fluxo. No Linux, ao abrir a serial, o programa tenta ativar o modo de baixa latência do driver.
+## What the program does
 
-## Como compilar e executar
+- Shows each port as a node on a canvas. A floating bar creates serial, MIDI input, MIDI output, virtual input, virtual output, and RTP-MIDI nodes. Each serial input node has the switch that opens or closes that port and the **Refresh ports** button.
+- Connects an output to an input with a cable. A message that leaves a node is copied to every node wired to it.
+- Accepts several inputs and several outputs at the same time.
+- The settings button expands the node and shows the port, the serial baud rate or the network address, plus the list of MIDI changes already available: transpose notes by up to 12 semitones, shift octaves, stop copying a controller such as sustain, change a controller number, change the channel, or block a message type.
+- The rules on the destination node apply to what arrives there, in list order.
+- Forwards serial in both directions:
+  - serial bytes are assembled into MIDI messages, including running status;
+  - realtime messages (`0xF8`–`0xFE`) go out immediately, even in the middle of another message;
+  - SysEx continues until the `0xF7` byte;
+  - the ttymidi debug frame `{0xFF, 0, 0, length, text}` appears in the log and is not sent as MIDI.
+- Creates virtual MIDI input and output ports on Linux and macOS. On Windows, virtual output is created by Windows MIDI Services, on Windows 11 25H2 or later, and does not depend on loopMIDI. Virtual input on Windows still asks for the loopMIDI driver (`teVirtualMIDI64.dll`). Without that driver, create the input port in loopMIDI and choose it on a regular MIDI node.
+- Opens an RTP-MIDI session on each node. The first node uses ports 5004 and 5005, and the next node uses the next free pair. Server mode accepts invitations. Client mode takes the IP and port and uses **Connect**. The control port is even, and the data port is the next one. **Apply** changes the pair without freezing the window. This session does not send a recovery journal.
+- Shows a traffic log, with an option to debug each MIDI message.
+- The **Transcription** menu opens a separate piano roll. **Record** keeps in memory the messages from the open inputs, with time, velocity, note duration, and the performance controls. **Stop** ends the recording. **Start** plays the take on the open outputs and moves the cursor on the piano roll. **Save MIDI...** writes a `.mid` file.
+- Keeps the graph, the ports, and the preferences.
+- The **File** menu saves the current mapping in a JSON file and opens that file on another computer. The file carries the nodes, the cables, the chosen ports, and the MIDI changes. The theme and the other preferences stay on this computer.
 
-É preciso ter o Rust estável (1.95 ou mais recente) e as bibliotecas de desenvolvimento do sistema.
+The serial default remains 115200, 8 bits, no parity, 1 stop bit, and no flow control. On Linux, when it opens the serial port, the program tries to turn on the driver's low-latency mode.
+
+## How to build and run
+
+You need stable Rust (1.95 or later) and the system development libraries.
 
 ### Linux
 
-No Debian ou Ubuntu:
+On Debian or Ubuntu:
 
 ```bash
 sudo apt-get update
@@ -40,24 +44,24 @@ sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
   libgl1-mesa-dev libwayland-dev
 ```
 
-Para acessar a porta serial, o usuário normalmente precisa estar no grupo `dialout`:
+To access the serial port, the user usually needs to be in the `dialout` group:
 
 ```bash
 sudo usermod -aG dialout "$USER"
 ```
 
-Saia e entre de novo na sessão depois desse comando.
+Log out and back in after that command.
 
-As portas virtuais usam o sequenciador ALSA.
+Virtual ports use the ALSA sequencer.
 
-### Compilar
+### Build
 
 ```bash
 cargo build --release
 cargo test
 ```
 
-### Executar
+### Run
 
 ```bash
 cargo run --release
@@ -65,9 +69,9 @@ cargo run --release
 
 ### Windows
 
-O executável de 64 bits fica na release do repositório, no arquivo `midi-maestro.exe` ou no zip `midi-maestro-windows-x64.zip`. Não é preciso instalar o Rust para abrir o programa.
+The 64-bit executable is on the repository release, in the file `midi-maestro.exe` or in the zip `midi-maestro-windows-x64.zip`. Rust is not required to open the program.
 
-Para gerar o executável a partir do Linux:
+To build the executable from Linux:
 
 ```bash
 sudo apt-get install -y gcc-mingw-w64-x86-64
@@ -75,30 +79,30 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
+The generated file is `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 
-## Uso
+## Use
 
-1. Na barra flutuante, clique no ícone da porta que quer criar. Cada botão mostra o conector MIDI de 5 pinos, numa cor própria.
-2. Clique no ícone de configuração do nó, escolha a porta e, se quiser, acrescente alterações MIDI.
-3. Arraste do pino de saída de um nó até o pino de entrada de outro. O cabo copia as mensagens.
-4. Em cada nó de entrada serial, escolha a porta e ligue a chave para abrir aquela serial. A chave começa desligada. **Atualizar portas**, no mesmo nó, lista de novo as portas deste computador.
-5. As portas MIDI, virtuais e RTP-MIDI abrem quando o nó já tem a porta ou o endereço definido.
-6. Os indicadores do nó piscam quando há tráfego.
-7. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
-8. Desligue a chave do nó serial antes de gravar outro firmware no Arduino, porque o nó ocupa a porta.
-9. Em **Transcrição → Piano roll...**, abra a entrada que vai tocar, clique em **Gravar**, toque e clique em **Parar**. O piano roll mostra a altura, a duração e a velocidade de cada nota. A faixa de baixo mostra expressão, modulação, pressão ou pitch bend, quando essas mensagens chegaram. **Iniciar** toca a tomada de novo. **Salvar MIDI...** abre o caminho do arquivo. **Procurar...** usa a janela de arquivos do sistema quando ela está disponível. **Salvar** grava o `.mid`.
+1. On the floating bar, click the icon of the port you want to create. Each button shows the 5-pin MIDI connector in its own color.
+2. Click the node settings icon, choose the port and, if you want, add MIDI changes.
+3. Drag from the output pin of one node to the input pin of another. The cable copies the messages.
+4. On each serial input node, choose the port and turn on the switch to open that serial port. The switch starts off. **Refresh ports**, on the same node, lists this computer's ports again.
+5. MIDI, virtual, and RTP-MIDI ports open once the node already has the port or the address set.
+6. The node lights blink when there is traffic.
+7. Check **Debug MIDI messages** to see each message in the log.
+8. Turn off the serial node switch before flashing other firmware to the Arduino, because the node holds the port.
+9. In **Transcription → Piano roll...**, open the input that will play, click **Record**, play, and click **Stop**. The piano roll shows the pitch, duration, and velocity of each note. The lower strip shows expression, modulation, pressure, or pitch bend when those messages arrived. **Start** plays the take again. **Save MIDI...** opens the file path. **Browse...** uses the system file window when it is available. **Save** writes the `.mid`.
 
-Num nó RTP-MIDI, escolha **Servidor** para aceitar convites, ou **Cliente**, informe o IP e a porta de controle do outro computador e clique em **Conectar**. O nome do computador também vale: o cliente prefere o endereço IPv4 quando o nome tem os dois. O indicador fica amarelo enquanto espera, verde quando a sessão abre e vermelho se a porta não puder ser aberta ou se o outro lado não responder. No outro lado, use a porta de controle e a porta seguinte para os dados. O firewall dos dois computadores precisa deixar passar essas duas portas UDP.
+On an RTP-MIDI node, choose **Server** to accept invitations, or **Client**, enter the IP and control port of the other computer, and click **Connect**. A computer name also works: the client prefers the IPv4 address when the name has both. The indicator is yellow while it waits, green when the session opens, and red if the port cannot be opened or the other side does not answer. On the other side, use the control port and the next port for data. The firewall on both computers needs to let those two UDP ports through.
 
-Com dois monitores, maximizar a janela no segundo monitor mantém a janela nesse monitor.
+With two monitors, maximizing the window on the second monitor keeps the window on that monitor.
 
-O menu **Estilo** escolhe um tema: Padrão, Claro ou Prophet-5. Em **Temas...** dá para trocar a fonte, o tamanho do texto, o formato dos botões e as cores. O tema Prophet-5 usa chaves liga/desliga retangulares, com lâmpada âmbar. O tema escolhido fica em `settings.json`.
+The **Style** menu chooses a theme: Default, Light, or Prophet-5. In **Themes...** you can change the font, the text size, the button shape, and the colors. The Prophet-5 theme uses rectangular on/off switches with an amber lamp. The chosen theme stays in `settings.json`.
 
-As preferências e o desenho do quadro ficam em `settings.json` no diretório de configuração do MIDI Maestro. Se já existir um arquivo da versão anterior, chamada serial-midi, ele é lido na primeira abertura.
+Preferences and the canvas layout stay in `settings.json` in the MIDI Maestro configuration directory. If a file from the previous version, called serial-midi, already exists, it is read on the first launch.
 
-Para levar o mapeamento a outro computador, use **Arquivo → Salvar mapeamento...**, informe o caminho do arquivo JSON e copie esse arquivo. No outro computador, use **Arquivo → Abrir mapeamento...**. **Procurar...** abre a janela de arquivos do sistema quando ela está disponível. Se o nome de uma porta não existir no outro computador, o programa avisa e mantém o nome salvo até você escolher outra porta.
+To take the mapping to another computer, use **File → Save mapping...**, enter the JSON file path, and copy that file. On the other computer, use **File → Open mapping...**. **Browse...** opens the system file window when it is available. If a port name does not exist on the other computer, the program warns and keeps the saved name until you choose another port.
 
-## Licença
+## License
 
-O código deste repositório é MIT. A Hairless MIDI<->Serial Bridge original continua sob a licença dela, a GNU LGPL 2.1 ou posterior.
+The code in this repository is MIT. The original Hairless MIDI<->Serial Bridge remains under its own license, the GNU LGPL 2.1 or later.

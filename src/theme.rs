@@ -21,11 +21,16 @@ pub enum ThemePreset {
 
 impl ThemePreset {
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Padrao => "Padrão",
-            Self::Claro => "Claro",
+            Self::Padrao => pick(language, "Default", "Padrão", "Predeterminado"),
+            Self::Claro => pick(language, "Light", "Claro", "Claro"),
             Self::Prophet5 => "Prophet-5",
-            Self::Personalizado => "Personalizado",
+            Self::Personalizado => pick(language, "Custom", "Personalizado", "Personalizado"),
         }
     }
 
@@ -44,11 +49,16 @@ pub enum FontChoice {
 
 impl FontChoice {
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Padrao => "Padrão",
-            Self::SemSerifa => "Sem serifa",
-            Self::Serifada => "Serifada",
-            Self::Monoespacada => "Mono espaçada",
+            Self::Padrao => pick(language, "Default", "Padrão", "Predeterminada"),
+            Self::SemSerifa => pick(language, "Sans serif", "Sem serifa", "Sin serifa"),
+            Self::Serifada => pick(language, "Serif", "Serifada", "Con serifa"),
+            Self::Monoespacada => pick(language, "Monospace", "Mono espaçada", "Monoespaciada"),
         }
     }
 
@@ -72,11 +82,16 @@ pub enum ButtonStyle {
 
 impl ButtonStyle {
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Arredondado => "Arredondado",
-            Self::Reto => "Reto",
-            Self::Pilula => "Pílula",
-            Self::Prophet => "Chave Prophet-5",
+            Self::Arredondado => pick(language, "Rounded", "Arredondado", "Redondeado"),
+            Self::Reto => pick(language, "Square", "Reto", "Recto"),
+            Self::Pilula => pick(language, "Pill", "Pílula", "Píldora"),
+            Self::Prophet => pick(language, "Prophet-5 switch", "Chave Prophet-5", "Interruptor Prophet-5"),
         }
     }
 
@@ -401,7 +416,12 @@ fn plain_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, theme: &ThemeSett
         if !label.is_empty() {
             ui.label(label);
         }
-        response.on_hover_text(if *on { "Ligado" } else { "Desligado" });
+        let language = crate::i18n::current();
+        response.on_hover_text(if *on {
+            crate::i18n::pick(language, "On", "Ligado", "Encendido")
+        } else {
+            crate::i18n::pick(language, "Off", "Desligado", "Apagado")
+        });
     });
 }
 
@@ -454,10 +474,21 @@ fn prophet_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, theme: &ThemeSe
         if !label.is_empty() {
             ui.label(label);
         }
+        let language = crate::i18n::current();
         response.on_hover_text(if *on {
-            "Ligado. Clique para desligar."
+            crate::i18n::pick(
+                language,
+                "On. Click to turn off.",
+                "Ligado. Clique para desligar.",
+                "Encendido. Pulse para apagar.",
+            )
         } else {
-            "Desligado. Clique para ligar."
+            crate::i18n::pick(
+                language,
+                "Off. Click to turn on.",
+                "Desligado. Clique para ligar.",
+                "Apagado. Pulse para encender.",
+            )
         });
     });
 }

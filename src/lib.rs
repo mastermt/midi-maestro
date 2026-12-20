@@ -5,6 +5,7 @@
 pub mod bridge;
 pub mod describe;
 pub mod engine;
+pub mod i18n;
 pub mod mapping;
 pub mod mapping_file;
 pub mod parser;

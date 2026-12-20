@@ -86,8 +86,11 @@ impl Engine {
                             sinks.insert(node.id, Sink::Serial(port.clone()));
                             open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
-                                "Serial aberta: {} a {} baud",
-                                node.port, node.baud_rate
+                                "{}: {} {} {} baud",
+                                crate::i18n::t("Serial open", "Serial aberta", "Serial abierta"),
+                                node.port,
+                                crate::i18n::t("at", "a", "a"),
+                                node.baud_rate
                             )));
                             #[cfg(target_os = "linux")]
                             {
@@ -125,7 +128,8 @@ impl Engine {
                             inputs.push(connection);
                             open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
-                                "Entrada MIDI aberta: {}",
+                                "{}: {}",
+                                crate::i18n::t("MIDI input open", "Entrada MIDI aberta", "Entrada MIDI abierta"),
                                 node.port
                             )));
                         }
@@ -142,7 +146,8 @@ impl Engine {
                         Ok(connection) => {
                             sinks.insert(node.id, Sink::Midi(connection));
                             let _ = events_tx.send(EngineEvent::Status(format!(
-                                "Saída MIDI aberta: {}",
+                                "{}: {}",
+                                crate::i18n::t("MIDI output open", "Saída MIDI aberta", "Salida MIDI abierta"),
                                 node.port
                             )));
                         }
@@ -163,7 +168,8 @@ impl Engine {
                             virtual_ins.push(connection);
                             open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
-                                "Entrada virtual criada: {}",
+                                "{}: {}",
+                                crate::i18n::t("Virtual input created", "Entrada virtual criada", "Entrada virtual creada"),
                                 node.name
                             )));
                         }
@@ -181,7 +187,8 @@ impl Engine {
                         Ok(connection) => {
                             sinks.insert(node.id, Sink::Virtual(connection));
                             let _ = events_tx.send(EngineEvent::Status(format!(
-                                "Saída virtual criada: {}",
+                                "{}: {}",
+                                crate::i18n::t("Virtual output created", "Saída virtual criada", "Salida virtual creada"),
                                 node.name
                             )));
                         }
@@ -247,7 +254,8 @@ impl Engine {
                     Ok(connection) => {
                         sinks.insert(id, Sink::Virtual(connection));
                         let _ = router_events.send(EngineEvent::Status(format!(
-                            "Saída virtual criada: {name}"
+                            "{}: {name}",
+                            crate::i18n::t("Virtual output created", "Saída virtual criada", "Salida virtual creada")
                         )));
                     }
                     Err(err) => {
@@ -271,7 +279,8 @@ impl Engine {
                         let patch = live.lock().map(|patch| patch.clone()).unwrap_or_default();
                         if debug.load(Ordering::Relaxed) {
                             let _ = router_events.send(EngineEvent::Debug(format!(
-                                "nó {from}: {}  [{}]",
+                                "{} {from}: {}  [{}]",
+                                crate::i18n::t("node", "nó", "nodo"),
                                 describe_midi(&message),
                                 hex_bytes(&message)
                             )));
@@ -282,7 +291,8 @@ impl Engine {
                                     let _ = router_events.send(EngineEvent::Activity(dest));
                                     if debug.load(Ordering::Relaxed) && mapped != message {
                                         let _ = router_events.send(EngineEvent::Debug(format!(
-                                            "nó {dest}: {}  [{}]",
+                                            "{} {dest}: {}  [{}]",
+                                            crate::i18n::t("node", "nó", "nodo"),
                                             describe_midi(&mapped),
                                             hex_bytes(&mapped)
                                         )));
@@ -399,7 +409,10 @@ fn read_serial(
                             let _ = midi_tx.send((node_id, message));
                         }
                         ParseEvent::DebugText(text) => {
-                            let _ = events.send(EngineEvent::Status(format!("Serial diz: {text}")));
+                            let _ = events.send(EngineEvent::Status(format!(
+                                "{}: {text}",
+                                crate::i18n::t("Serial says", "Serial diz", "La serial dice")
+                            )));
                         }
                         ParseEvent::Warning(text) => {
                             let _ = events.send(EngineEvent::Status(text));
@@ -412,7 +425,10 @@ fn read_serial(
                 thread::sleep(Duration::from_millis(2));
             }
             Err(err) => {
-                let _ = events.send(EngineEvent::Status(format!("Erro de leitura serial: {err}")));
+                let _ = events.send(EngineEvent::Status(format!(
+                    "{}: {err}",
+                    crate::i18n::t("Serial read error", "Erro de leitura serial", "Error de lectura serial")
+                )));
                 break;
             }
         }
@@ -432,7 +448,16 @@ fn open_midi_input(
         .ports()
         .into_iter()
         .find(|port| input.port_name(port).ok().as_deref() == Some(name))
-        .ok_or_else(|| format!("Porta MIDI de entrada não encontrada: {name}"))?;
+        .ok_or_else(|| {
+            format!(
+                "{}: {name}",
+                crate::i18n::t(
+                    "MIDI input port not found",
+                    "Porta MIDI de entrada não encontrada",
+                    "No se encontró el puerto de entrada MIDI",
+                )
+            )
+        })?;
     input
         .connect(
             &port,
@@ -452,7 +477,16 @@ fn open_midi_output(name: &str) -> Result<MidiOutputConnection, String> {
         .ports()
         .into_iter()
         .find(|port| output.port_name(port).ok().as_deref() == Some(name))
-        .ok_or_else(|| format!("Porta MIDI de saída não encontrada: {name}"))?;
+        .ok_or_else(|| {
+            format!(
+                "{}: {name}",
+                crate::i18n::t(
+                    "MIDI output port not found",
+                    "Porta MIDI de saída não encontrada",
+                    "No se encontró el puerto de salida MIDI",
+                )
+            )
+        })?;
     output
         .connect(&port, "midi-maestro-out")
         .map_err(|err| err.to_string())

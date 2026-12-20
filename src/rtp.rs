@@ -43,11 +43,19 @@ pub enum RtpStatus {
 
 impl RtpStatus {
     pub fn label(&self) -> String {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::pick;
         match self {
-            Self::Stopped => "Parado".into(),
-            Self::Listening => "Aguardando convite".into(),
-            Self::Connecting => "Conectando".into(),
-            Self::Connected(peer) => format!("Conectado a {peer}"),
+            Self::Stopped => pick(language, "Stopped", "Parado", "Detenido").into(),
+            Self::Listening => pick(language, "Waiting for an invitation", "Aguardando convite", "Esperando invitación").into(),
+            Self::Connecting => pick(language, "Connecting", "Conectando", "Conectando").into(),
+            Self::Connected(peer) => format!(
+                "{} {peer}",
+                pick(language, "Connected to", "Conectado a", "Conectado a")
+            ),
             Self::Error(err) => err.clone(),
         }
     }
@@ -86,7 +94,12 @@ impl PortAllocator {
                 None => break,
             };
         }
-        Err("Não há um par de portas UDP livre para RTP-MIDI.".into())
+        Err(crate::i18n::t(
+            "No free UDP port pair is available for RTP-MIDI.",
+            "Não há um par de portas UDP livre para RTP-MIDI.",
+            "No hay un par de puertos UDP libre para RTP-MIDI.",
+        )
+        .into())
     }
 
     /// Reserva um par escolhido. A porta de controle precisa ser par.
@@ -94,13 +107,21 @@ impl PortAllocator {
         validate_control_port(control_port)?;
         if self.reserved.contains(&control_port) {
             return Err(format!(
-                "A porta {control_port} já está reservada por outro nó RTP-MIDI."
+                "{} {control_port} {}",
+                crate::i18n::t("Port", "A porta", "El puerto"),
+                crate::i18n::t(
+                    "is already reserved by another RTP-MIDI node.",
+                    "já está reservada por outro nó RTP-MIDI.",
+                    "ya está reservado por otro nodo RTP-MIDI.",
+                )
             ));
         }
         if !pair_is_free(control_port) {
             return Err(format!(
-                "As portas UDP {control_port}/{} já estão em uso.",
-                control_port + 1
+                "{} {control_port}/{} {}.",
+                crate::i18n::t("UDP ports", "As portas UDP", "Los puertos UDP"),
+                control_port + 1,
+                crate::i18n::t("are already in use", "já estão em uso", "ya están en uso")
             ));
         }
         self.reserved.insert(control_port);
@@ -146,10 +167,20 @@ pub fn saved_control_port(port: u16) -> u16 {
 
 pub fn validate_control_port(port: u16) -> Result<(), String> {
     if !(1024..=65534).contains(&port) {
-        return Err("A porta de controle precisa ficar entre 1024 e 65534.".into());
+        return Err(crate::i18n::t(
+            "The control port must be between 1024 and 65534.",
+            "A porta de controle precisa ficar entre 1024 e 65534.",
+            "El puerto de control debe estar entre 1024 y 65534.",
+        )
+        .into());
     }
     if port % 2 != 0 {
-        return Err("A porta de controle precisa ser par. A porta de dados é a seguinte.".into());
+        return Err(crate::i18n::t(
+            "The control port must be even. The data port is the next one.",
+            "A porta de controle precisa ser par. A porta de dados é a seguinte.",
+            "El puerto de control debe ser par. El puerto de datos es el siguiente.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -238,7 +269,14 @@ impl Drop for RtpSession {
 
 fn bind_port(port: u16) -> Result<UdpSocket, String> {
     bind_udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false).map_err(|err| {
-        format!("Não foi possível abrir a porta UDP {port}: {err}")
+        format!(
+            "{} {port}: {err}",
+            crate::i18n::t(
+                "Could not open UDP port",
+                "Não foi possível abrir a porta UDP",
+                "No se pudo abrir el puerto UDP",
+            )
+        )
     })
 }
 
@@ -568,8 +606,14 @@ fn run_session(
                         &status,
                         &on_status,
                         RtpStatus::Error(format!(
-                            "A porta de controle respondeu, mas a porta de dados {} não respondeu.",
-                            current.data.port()
+                            "{} {} {}.",
+                            crate::i18n::t(
+                                "The control port answered, but data port",
+                                "A porta de controle respondeu, mas a porta de dados",
+                                "El puerto de control respondió, pero el puerto de datos",
+                            ),
+                            current.data.port(),
+                            crate::i18n::t("did not answer", "não respondeu", "no respondió")
                         )),
                     );
                 }
@@ -947,10 +991,26 @@ fn resolve_peer(host: &str, port: u16, sockets: &BoundSockets) -> Result<SocketA
     let host = host.trim();
     let mut addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|err| format!("Endereço RTP-MIDI inválido {host}:{port}: {err}"))?
+        .map_err(|err| {
+            format!(
+                "{} {host}:{port}: {err}",
+                crate::i18n::t(
+                    "Invalid RTP-MIDI address",
+                    "Endereço RTP-MIDI inválido",
+                    "Dirección RTP-MIDI inválida",
+                )
+            )
+        })?
         .collect();
     if addrs.is_empty() {
-        return Err(format!("Não achei o endereço RTP-MIDI {host}:{port}"));
+        return Err(format!(
+            "{} {host}:{port}",
+            crate::i18n::t(
+                "Could not find the RTP-MIDI address",
+                "Não achei o endereço RTP-MIDI",
+                "No encontré la dirección RTP-MIDI",
+            )
+        ));
     }
     // Um nome como localhost costuma devolver IPv6 primeiro. O par IPv4
     // precisa ser tentado quando o outro computador escuta nesse endereço.
@@ -967,7 +1027,13 @@ fn resolve_peer(host: &str, port: u16, sockets: &BoundSockets) -> Result<SocketA
         }
     }
     Err(format!(
-        "O endereço {host} resolveu só para IPv6, e esta porta não abriu em IPv6."
+        "{} {host} {}",
+        crate::i18n::t("The address", "O endereço", "La dirección"),
+        crate::i18n::t(
+            "resolved only to IPv6, and this port did not open on IPv6.",
+            "resolveu só para IPv6, e esta porta não abriu em IPv6.",
+            "se resolvió solo a IPv6, y este puerto no se abrió en IPv6.",
+        )
     ))
 }
 

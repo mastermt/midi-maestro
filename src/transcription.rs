@@ -42,12 +42,17 @@ pub enum CurveKind {
 
 impl CurveKind {
     pub fn label(self) -> &'static str {
+        self.label_in(crate::i18n::current())
+    }
+
+    pub fn label_in(self, language: crate::i18n::Language) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Self::Expression => "Expressão",
-            Self::Modulation => "Modulação",
-            Self::Pressure => "Pressão",
+            Self::Expression => pick(language, "Expression", "Expressão", "Expresión"),
+            Self::Modulation => pick(language, "Modulation", "Modulação", "Modulación"),
+            Self::Pressure => pick(language, "Pressure", "Pressão", "Presión"),
             Self::PitchBend => "Pitch bend",
-            Self::Controller(_) => "Controle",
+            Self::Controller(_) => pick(language, "Controller", "Controle", "Control"),
         }
     }
 }
@@ -368,7 +373,17 @@ pub fn with_mid_extension(path: &Path) -> PathBuf {
 }
 
 pub fn save_smf(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|err| format!("Não foi possível salvar o MIDI: {err}"))
+    std::fs::write(path, bytes).map_err(|err| {
+        format!(
+            "{}: {err}",
+            crate::i18n::pick(
+                crate::i18n::current(),
+                "Could not save the MIDI file",
+                "Não foi possível salvar o MIDI",
+                "No se pudo guardar el MIDI",
+            )
+        )
+    })
 }
 
 fn write_track_event(track: &mut Vec<u8>, message: &[u8]) {
