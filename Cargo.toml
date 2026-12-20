@@ -1,6 +1,6 @@
 [package]
 name = "midi-maestro"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2021"
 description = "Mesa gráfica para ligar portas MIDI, seriais, virtuais e RTP-MIDI"
 license = "MIT"
