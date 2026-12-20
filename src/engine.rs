@@ -6,6 +6,7 @@ use crate::parser::{ParseEvent, SerialMidiParser};
 use crate::patch::{route_message, NodeKind, SavedPatch};
 use crate::rtp::{RtpConfig, RtpSession, RtpStatus};
 use crate::settings::Settings;
+use crate::transcription::TakeRecorder;
 use crate::virtual_midi::{
     open_virtual_input, open_virtual_output, prepare_virtual_output_thread, VirtualOut,
 };
@@ -31,6 +32,7 @@ pub struct EngineConfig {
     pub settings: Settings,
     pub debug: Arc<AtomicBool>,
     pub live: Arc<Mutex<SavedPatch>>,
+    pub take: Arc<Mutex<TakeRecorder>>,
 }
 
 pub struct Engine {
@@ -40,6 +42,8 @@ pub struct Engine {
     _virtual_ins: Vec<crate::virtual_midi::VirtualIn>,
     events: Receiver<EngineEvent>,
     rtp: HashMap<u64, Arc<RtpSession>>,
+    play_tx: Sender<Vec<u8>>,
+    open_inputs: usize,
 }
 
 enum Sink {
@@ -53,6 +57,7 @@ impl Engine {
     pub fn start(config: EngineConfig) -> Result<Self, String> {
         let (events_tx, events_rx) = mpsc::channel();
         let (midi_tx, midi_rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        let (play_tx, play_rx) = mpsc::channel::<Vec<u8>>();
         let stop = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let mut inputs = Vec::new();
@@ -63,6 +68,7 @@ impl Engine {
         let mut pending_virtual_outs: Vec<(u64, String)> = Vec::new();
         let mut threads = Vec::new();
         let mut serial_ports: HashMap<u64, Arc<Mutex<Box<dyn SerialPort>>>> = HashMap::new();
+        let mut open_inputs = 0usize;
 
         for saved in &config.patch.nodes {
             let node = &saved.node;
@@ -78,6 +84,7 @@ impl Engine {
                             let port = Arc::new(Mutex::new(port));
                             serial_ports.insert(node.id, port.clone());
                             sinks.insert(node.id, Sink::Serial(port.clone()));
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Serial aberta: {} a {} baud",
                                 node.port, node.baud_rate
@@ -116,6 +123,7 @@ impl Engine {
                     match open_midi_input(&node.port, node.id, midi_tx.clone(), events_tx.clone()) {
                         Ok(connection) => {
                             inputs.push(connection);
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Entrada MIDI aberta: {}",
                                 node.port
@@ -153,6 +161,7 @@ impl Engine {
                     }) {
                         Ok(connection) => {
                             virtual_ins.push(connection);
+                            open_inputs += 1;
                             let _ = events_tx.send(EngineEvent::Status(format!(
                                 "Entrada virtual criada: {}",
                                 node.name
@@ -225,6 +234,7 @@ impl Engine {
         let router_stop = stop.clone();
         let live = config.live.clone();
         let debug = config.debug.clone();
+        let take = config.take.clone();
         let router_events = events_tx.clone();
         threads.push(thread::spawn(move || {
             #[cfg(windows)]
@@ -248,8 +258,16 @@ impl Engine {
             #[cfg(not(windows))]
             let _ = (&pending_virtual_outs, prepare_virtual_output_thread);
             while !router_stop.load(Ordering::SeqCst) {
-                match midi_rx.recv_timeout(Duration::from_millis(30)) {
+                while let Ok(message) = play_rx.try_recv() {
+                    for sink in sinks.values_mut() {
+                        let _ = deliver(sink, &message);
+                    }
+                }
+                match midi_rx.recv_timeout(Duration::from_millis(2)) {
                     Ok((from, message)) => {
+                        if let Ok(mut take) = take.lock() {
+                            take.capture(&message);
+                        }
                         let patch = live.lock().map(|patch| patch.clone()).unwrap_or_default();
                         if debug.load(Ordering::Relaxed) {
                             let _ = router_events.send(EngineEvent::Debug(format!(
@@ -278,6 +296,12 @@ impl Engine {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
+            // Entrega o que a reprodução ainda enfileirou, inclusive o corte das notas.
+            while let Ok(message) = play_rx.try_recv() {
+                for sink in sinks.values_mut() {
+                    let _ = deliver(sink, &message);
+                }
+            }
         }));
 
         let _ = (list_midi_inputs, list_midi_outputs, serial_ports);
@@ -289,7 +313,17 @@ impl Engine {
             _virtual_ins: virtual_ins,
             events: events_rx,
             rtp,
+            play_tx,
+            open_inputs,
         })
+    }
+
+    pub fn has_open_input(&self) -> bool {
+        self.open_inputs > 0 || self.rtp.values().any(|session| session.ports_open())
+    }
+
+    pub fn playback_sender(&self) -> Sender<Vec<u8>> {
+        self.play_tx.clone()
     }
 
     pub fn poll(&self) -> Vec<EngineEvent> {

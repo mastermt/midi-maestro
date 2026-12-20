@@ -13,6 +13,7 @@ pub mod patch;
 pub mod rtp;
 pub mod settings;
 pub mod theme;
+pub mod transcription;
 pub mod ump;
 pub mod virtual_midi;
 pub mod window_place;

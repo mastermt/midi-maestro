@@ -12,6 +12,9 @@ use midi_maestro::patch::{
 };
 use midi_maestro::settings::{FlowControl, Parity, Settings, BAUD_RATES};
 use midi_maestro::theme::{self, ButtonStyle, FontChoice, ThemeColors, ThemePreset, ThemeSettings};
+use midi_maestro::transcription::{
+    save_smf, with_mid_extension, CurveKind, PianoNote, TakeRecorder, Transport,
+};
 use midi_maestro::window_place::{
     fill_monitor, maximize_on_monitor, maximized_placement_is_wrong, monitor_for_window,
     monitor_work_areas, window_rect, ScreenRect,
@@ -19,7 +22,9 @@ use midi_maestro::window_place::{
 use midi_maestro::virtual_midi::{virtual_output_help, virtual_port_help, virtual_ports_available};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const NOT_CONNECTED: &str = "(não conectado)";
@@ -54,6 +59,14 @@ pub struct SerialMidiApp {
     rtp_edits: HashMap<u64, String>,
     home_monitor: Option<ScreenRect>,
     maximize_fixes: u8,
+    show_transcription: bool,
+    take: Arc<Mutex<TakeRecorder>>,
+    playback_stop: Option<Arc<AtomicBool>>,
+    playback_done: Option<Arc<AtomicBool>>,
+    playback_thread: Option<JoinHandle<()>>,
+    midi_save_path: String,
+    midi_save_open: bool,
+    pending_midi: Option<Vec<u8>>,
 }
 
 impl SerialMidiApp {
@@ -117,6 +130,14 @@ impl SerialMidiApp {
             rtp_edits: HashMap::new(),
             home_monitor: None,
             maximize_fixes: 0,
+            show_transcription: false,
+            take: Arc::new(Mutex::new(TakeRecorder::new())),
+            playback_stop: None,
+            playback_done: None,
+            playback_thread: None,
+            midi_save_path: String::new(),
+            midi_save_open: false,
+            pending_midi: None,
         };
         app.refresh_ports();
         close_serial_nodes(&mut app.snarl);
@@ -303,6 +324,7 @@ impl SerialMidiApp {
 
     fn apply_loaded_mapping(&mut self, patch: midi_maestro::patch::SavedPatch, source: &str) {
         if self.engine.is_some() {
+            self.halt_playback();
             self.engine = None;
             self.push_log("Portas fechadas para abrir o mapeamento.".into());
         }
@@ -349,6 +371,7 @@ impl SerialMidiApp {
     }
 
     fn sync_engine(&mut self) {
+        self.halt_playback();
         let was_running = self.engine.is_some();
         self.engine = None;
         self.settings.patch = self.snapshot_patch();
@@ -366,6 +389,7 @@ impl SerialMidiApp {
             settings: self.settings.clone(),
             debug: self.debug_enabled.clone(),
             live: self.live.clone(),
+            take: self.take.clone(),
         }) {
             Ok(engine) => {
                 self.engine = Some(engine);
@@ -449,8 +473,13 @@ impl SerialMidiApp {
 impl eframe::App for SerialMidiApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_engine();
+        self.finish_playback_if_done();
         self.keep_maximize_on_one_monitor(frame);
-        if self.engine.is_some() {
+        let transport = self.take_transport();
+        if self.engine.is_some()
+            || transport == Transport::Recording
+            || transport == Transport::Playing
+        {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }
@@ -474,6 +503,12 @@ impl eframe::App for SerialMidiApp {
                     }
                     if ui.button("Sair").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Transcrição", |ui| {
+                    if ui.button("Piano roll...").clicked() {
+                        self.show_transcription = true;
+                        ui.close();
                     }
                 });
                 ui.menu_button("Estilo", |ui| {
@@ -649,9 +684,14 @@ impl eframe::App for SerialMidiApp {
             self.about_window(ui.ctx());
         }
         self.mapping_window(ui.ctx());
+        if self.show_transcription {
+            self.transcription_window(ui.ctx());
+        }
+        self.midi_save_window(ui.ctx());
     }
 
     fn on_exit(&mut self) {
+        self.halt_playback();
         self.engine = None;
         self.persist();
     }
@@ -1134,6 +1174,483 @@ impl SerialMidiApp {
             });
         self.show_about = open;
     }
+
+    fn take_transport(&self) -> Transport {
+        self.take
+            .lock()
+            .map(|take| take.transport())
+            .unwrap_or(Transport::Idle)
+    }
+
+    fn start_recording(&mut self) {
+        let input_open = self
+            .engine
+            .as_ref()
+            .is_some_and(Engine::has_open_input);
+        if !input_open {
+            let notice = "Abra uma porta de entrada antes de gravar.".to_string();
+            self.last_error = Some(notice.clone());
+            self.push_log(notice);
+            return;
+        }
+        self.halt_playback();
+        if let Ok(mut take) = self.take.lock() {
+            take.start_record();
+        }
+        self.last_error = None;
+        self.push_log("Gravação MIDI iniciada.".into());
+    }
+
+    fn start_playback(&mut self) {
+        self.halt_playback();
+        let played = {
+            let Ok(mut take) = self.take.lock() else {
+                return;
+            };
+            let duration_us = take.duration_us();
+            take.begin_play().map(|events| (events, duration_us))
+        };
+        let Some((events, duration_us)) = played else {
+            let notice = "Grave uma execução antes de iniciar.".to_string();
+            self.last_error = Some(notice.clone());
+            self.push_log(notice);
+            return;
+        };
+        let sender = self.engine.as_ref().map(Engine::playback_sender);
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let thread_done = done.clone();
+        self.playback_thread = Some(thread::spawn(move || {
+            play_take(events, duration_us, sender, thread_stop);
+            thread_done.store(true, Ordering::SeqCst);
+        }));
+        self.playback_stop = Some(stop);
+        self.playback_done = Some(done);
+        self.last_error = None;
+        if self.engine.is_some() {
+            self.push_log("Reproduzindo a gravação nas saídas abertas.".into());
+        } else {
+            self.push_log("Reproduzindo a gravação no piano roll.".into());
+        }
+    }
+
+    fn stop_transport(&mut self) {
+        let recording = self.take_transport() == Transport::Recording;
+        if recording {
+            if let Ok(mut take) = self.take.lock() {
+                take.stop();
+            }
+            self.push_log("Gravação MIDI parada.".into());
+            return;
+        }
+        if self.take_transport() == Transport::Playing || self.playback_thread.is_some() {
+            self.halt_playback();
+            self.push_log("Reprodução parada.".into());
+        }
+    }
+
+    fn halt_playback(&mut self) {
+        if let Some(stop) = self.playback_stop.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(thread) = self.playback_thread.take() {
+            let _ = thread.join();
+        }
+        self.playback_done = None;
+        if let Ok(mut take) = self.take.lock() {
+            if take.transport() == Transport::Playing {
+                take.stop();
+            }
+        }
+    }
+
+    fn finish_playback_if_done(&mut self) {
+        let done = self
+            .playback_done
+            .as_ref()
+            .is_some_and(|done| done.load(Ordering::SeqCst));
+        if !done {
+            return;
+        }
+        if let Some(thread) = self.playback_thread.take() {
+            let _ = thread.join();
+        }
+        self.playback_stop = None;
+        self.playback_done = None;
+        if let Ok(mut take) = self.take.lock() {
+            take.finish_play();
+        }
+    }
+
+    fn begin_midi_save(&mut self) {
+        if self.take_transport() != Transport::Idle {
+            self.stop_transport();
+        }
+        let bytes = self.take.lock().ok().and_then(|take| {
+            if take.events().is_empty() {
+                None
+            } else {
+                Some(take.to_smf())
+            }
+        });
+        let Some(bytes) = bytes else {
+            let notice = "Não há mensagens gravadas para salvar.".to_string();
+            self.last_error = Some(notice.clone());
+            self.push_log(notice);
+            return;
+        };
+        if self.midi_save_path.trim().is_empty() {
+            self.midi_save_path = default_midi_path();
+        }
+        self.pending_midi = Some(bytes);
+        self.midi_save_open = true;
+        self.last_error = None;
+    }
+
+    fn browse_midi_path(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Salvar arquivo MIDI")
+            .add_filter("Arquivo MIDI", &["mid", "midi"])
+            .set_file_name("transcricao.mid")
+            .save_file();
+        if let Some(path) = picked {
+            self.midi_save_path = with_mid_extension(&path).display().to_string();
+        }
+    }
+
+    fn save_pending_midi(&mut self) {
+        let Some(bytes) = self.pending_midi.clone() else {
+            return;
+        };
+        let path = with_mid_extension(std::path::Path::new(self.midi_save_path.trim()));
+        match save_smf(&path, &bytes) {
+            Ok(()) => {
+                self.midi_save_path = path.display().to_string();
+                self.midi_save_open = false;
+                self.pending_midi = None;
+                self.last_error = None;
+                self.push_log(format!("Arquivo MIDI salvo em {}.", path.display()));
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.push_log(err);
+            }
+        }
+    }
+
+    fn midi_save_window(&mut self, ctx: &egui::Context) {
+        if !self.midi_save_open {
+            return;
+        }
+        let mut open = true;
+        let mut browse = false;
+        let mut confirm = false;
+        egui::Window::new("Salvar arquivo MIDI")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label("A tomada atual vai para um arquivo MIDI padrão.");
+                ui.horizontal(|ui| {
+                    ui.label("Caminho");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.midi_save_path)
+                            .desired_width(ui.available_width()),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Procurar...").clicked() {
+                        browse = true;
+                    }
+                    if ui.button("Salvar").clicked() {
+                        confirm = true;
+                    }
+                });
+                if let Some(err) = &self.last_error {
+                    ui.colored_label(Color32::LIGHT_RED, err);
+                }
+            });
+        if browse {
+            self.browse_midi_path();
+        }
+        if confirm {
+            self.save_pending_midi();
+        } else if !open {
+            self.midi_save_open = false;
+            self.pending_midi = None;
+        }
+    }
+
+    fn transcription_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut record = false;
+        let mut start = false;
+        let mut stop = false;
+        let mut save = false;
+        let snapshot = self.take.lock().ok().map(|take| TakeView {
+            transport: take.transport(),
+            duration_us: take.duration_us(),
+            playhead_us: take.playhead_us(),
+            event_count: take.events().len(),
+            notes: take.notes(),
+            curve: take.performance_curve(),
+        });
+        egui::Window::new("Transcrição MIDI")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(760.0)
+            .default_pos(egui::pos2(120.0, 90.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    "Grava as mensagens que chegam das entradas abertas, com o tempo, a velocidade e os controles da execução.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Gravar").clicked() {
+                        record = true;
+                    }
+                    if ui.button("Iniciar").clicked() {
+                        start = true;
+                    }
+                    if ui.button("Parar").clicked() {
+                        stop = true;
+                    }
+                    if ui.button("Salvar MIDI...").clicked() {
+                        save = true;
+                    }
+                });
+                if let Some(view) = &snapshot {
+                    ui.label(transport_label(view));
+                    draw_piano_roll(ui, view, &self.settings.theme);
+                }
+            });
+        if record {
+            self.start_recording();
+        }
+        if start {
+            self.start_playback();
+        }
+        if stop {
+            self.stop_transport();
+        }
+        if save {
+            self.begin_midi_save();
+        }
+        if !open {
+            self.show_transcription = false;
+        }
+    }
+}
+
+struct TakeView {
+    transport: Transport,
+    duration_us: u64,
+    playhead_us: u64,
+    event_count: usize,
+    notes: Vec<PianoNote>,
+    curve: Option<(CurveKind, Vec<midi_maestro::transcription::CurvePoint>)>,
+}
+
+fn transport_label(view: &TakeView) -> String {
+    let seconds = view.duration_us as f32 / 1_000_000.0;
+    let state = match view.transport {
+        Transport::Idle if view.event_count == 0 => "Parado",
+        Transport::Idle => "Tomada pronta",
+        Transport::Recording => "Gravando",
+        Transport::Playing => "Reproduzindo",
+    };
+    format!(
+        "{state} · {:.1} s · {} mensagens · {} notas",
+        seconds,
+        view.event_count,
+        view.notes.len()
+    )
+}
+
+fn draw_piano_roll(ui: &mut egui::Ui, view: &TakeView, theme: &ThemeSettings) {
+    let width = ui.available_width().max(320.0);
+    let roll_height = 260.0;
+    let curve_height = 64.0;
+    let (roll, _) = ui.allocate_exact_size(egui::vec2(width, roll_height), egui::Sense::hover());
+    let (curve_rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, curve_height), egui::Sense::hover());
+    let painter = ui.painter();
+    let background = ThemeColors::color(theme.colors.background);
+    let panel = ThemeColors::color(theme.colors.panel);
+    let text = ThemeColors::color(theme.colors.text);
+    let accent = ThemeColors::color(theme.colors.accent);
+    painter.rect_filled(roll, 4.0, background);
+    painter.rect_filled(curve_rect, 4.0, panel);
+
+    let keys = 42.0;
+    let (low, high) = pitch_span(&view.notes);
+    let span = f32::from(high - low + 1);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(roll.left() + keys, roll.top() + 8.0),
+        egui::pos2(roll.right() - 8.0, roll.bottom() - 8.0),
+    );
+    let duration = view.duration_us.max(1_000_000) as f32;
+    for pitch in low..=high {
+        let y = pitch_y(plot, pitch, low, span);
+        let row_h = plot.height() / span;
+        let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
+        let shade = if black {
+            background.gamma_multiply(0.75)
+        } else {
+            panel.gamma_multiply(0.9)
+        };
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(plot.left(), y - row_h),
+                egui::pos2(plot.right(), y),
+            ),
+            0.0,
+            shade,
+        );
+        if pitch % 12 == 0 {
+            painter.text(
+                egui::pos2(roll.left() + 6.0, y - row_h * 0.5),
+                egui::Align2::LEFT_CENTER,
+                format!("C{}", i16::from(pitch) / 12 - 1),
+                egui::FontId::proportional(11.0),
+                text,
+            );
+        }
+    }
+    for note in &view.notes {
+        if note.pitch < low || note.pitch > high {
+            continue;
+        }
+        let x0 = plot.left() + plot.width() * (note.start_us as f32 / duration);
+        let x1 = plot.left() + plot.width() * (note.end_us.max(note.start_us + 20_000) as f32 / duration);
+        let y = pitch_y(plot, note.pitch, low, span);
+        let row_h = (plot.height() / span - 1.0).max(2.0);
+        let strength = 0.35 + 0.65 * (f32::from(note.velocity) / 127.0);
+        let color = accent.gamma_multiply(strength);
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, y - row_h),
+                egui::pos2(x1.min(plot.right()).max(x0 + 2.0), y),
+            ),
+            1.0,
+            color,
+        );
+    }
+    let head = if view.transport == Transport::Idle {
+        0.0
+    } else {
+        view.playhead_us as f32 / duration
+    };
+    let head_x = plot.left() + plot.width() * head.clamp(0.0, 1.0);
+    painter.line_segment(
+        [egui::pos2(head_x, plot.top()), egui::pos2(head_x, plot.bottom())],
+        egui::Stroke::new(1.5, text),
+    );
+
+    let curve_plot = curve_rect.shrink(8.0);
+    if let Some((kind, points)) = &view.curve {
+        painter.text(
+            curve_plot.left_top(),
+            egui::Align2::LEFT_TOP,
+            kind.label(),
+            egui::FontId::proportional(11.0),
+            text,
+        );
+        let mut previous: Option<egui::Pos2> = None;
+        for point in points {
+            let x = curve_plot.left() + curve_plot.width() * (point.at_us as f32 / duration);
+            let y = curve_plot.bottom() - curve_plot.height() * point.value.clamp(0.0, 1.0);
+            let pos = egui::pos2(x, y);
+            if let Some(prev) = previous {
+                painter.line_segment([prev, pos], egui::Stroke::new(1.5, accent));
+            }
+            previous = Some(pos);
+        }
+    } else {
+        painter.text(
+            curve_plot.center(),
+            egui::Align2::CENTER_CENTER,
+            "Expressão, pressão e pitch bend aparecem aqui.",
+            egui::FontId::proportional(12.0),
+            text.gamma_multiply(0.7),
+        );
+    }
+}
+
+fn pitch_span(notes: &[PianoNote]) -> (u8, u8) {
+    let mut low = 48u8;
+    let mut high = 72u8;
+    if let (Some(min), Some(max)) = (
+        notes.iter().map(|note| note.pitch).min(),
+        notes.iter().map(|note| note.pitch).max(),
+    ) {
+        low = min.saturating_sub(2);
+        high = max.saturating_add(2).min(127);
+        if high.saturating_sub(low) < 12 {
+            high = low.saturating_add(12).min(127);
+            low = high.saturating_sub(12);
+        }
+    }
+    (low, high)
+}
+
+fn pitch_y(plot: egui::Rect, pitch: u8, low: u8, span: f32) -> f32 {
+    let index = f32::from(pitch - low);
+    plot.bottom() - index * (plot.height() / span)
+}
+
+fn play_take(
+    events: Vec<midi_maestro::transcription::TimedEvent>,
+    duration_us: u64,
+    sender: Option<Sender<Vec<u8>>>,
+    stop: Arc<AtomicBool>,
+) {
+    let started = Instant::now();
+    let mut channels = [false; 16];
+    for event in &events {
+        if let Some(status) = event.message.first() {
+            if status & 0x80 != 0 && *status < 0xF0 {
+                channels[(status & 0x0F) as usize] = true;
+            }
+        }
+        if !wait_until(started, event.at_us, &stop) {
+            break;
+        }
+        if let Some(sender) = &sender {
+            let _ = sender.send(event.message.clone());
+        }
+    }
+    let _ = wait_until(started, duration_us, &stop);
+    if let Some(sender) = &sender {
+        for (channel, used) in channels.iter().enumerate() {
+            if *used {
+                let channel = channel as u8;
+                let _ = sender.send(vec![0xB0 | channel, 64, 0]);
+                let _ = sender.send(vec![0xB0 | channel, 123, 0]);
+            }
+        }
+    }
+}
+
+fn wait_until(started: Instant, at_us: u64, stop: &AtomicBool) -> bool {
+    let target = Duration::from_micros(at_us);
+    while started.elapsed() < target {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    !stop.load(Ordering::SeqCst)
+}
+
+fn default_midi_path() -> String {
+    std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("transcricao.mid")
+        .display()
+        .to_string()
 }
 
 fn default_mapping_path() -> String {
