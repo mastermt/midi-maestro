@@ -6,6 +6,7 @@ use crate::parser::{ParseEvent, SerialMidiParser};
 use crate::patch::{route_message, NodeKind, SavedPatch};
 use crate::rtp::{RtpConfig, RtpSession, RtpStatus};
 use crate::settings::Settings;
+use crate::transcription::TakeRecorder;
 use crate::virtual_midi::{
     open_virtual_input, open_virtual_output, prepare_virtual_output_thread, VirtualOut,
 };
@@ -31,6 +32,7 @@ pub struct EngineConfig {
     pub settings: Settings,
     pub debug: Arc<AtomicBool>,
     pub live: Arc<Mutex<SavedPatch>>,
+    pub take: Arc<Mutex<TakeRecorder>>,
 }
 
 pub struct Engine {
@@ -40,6 +42,7 @@ pub struct Engine {
     _virtual_ins: Vec<crate::virtual_midi::VirtualIn>,
     events: Receiver<EngineEvent>,
     rtp: HashMap<u64, Arc<RtpSession>>,
+    play_tx: Sender<Vec<u8>>,
 }
 
 enum Sink {
@@ -53,6 +56,7 @@ impl Engine {
     pub fn start(config: EngineConfig) -> Result<Self, String> {
         let (events_tx, events_rx) = mpsc::channel();
         let (midi_tx, midi_rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        let (play_tx, play_rx) = mpsc::channel::<Vec<u8>>();
         let stop = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let mut inputs = Vec::new();
@@ -225,6 +229,7 @@ impl Engine {
         let router_stop = stop.clone();
         let live = config.live.clone();
         let debug = config.debug.clone();
+        let take = config.take.clone();
         let router_events = events_tx.clone();
         threads.push(thread::spawn(move || {
             #[cfg(windows)]
@@ -248,8 +253,16 @@ impl Engine {
             #[cfg(not(windows))]
             let _ = (&pending_virtual_outs, prepare_virtual_output_thread);
             while !router_stop.load(Ordering::SeqCst) {
-                match midi_rx.recv_timeout(Duration::from_millis(30)) {
+                while let Ok(message) = play_rx.try_recv() {
+                    for sink in sinks.values_mut() {
+                        let _ = deliver(sink, &message);
+                    }
+                }
+                match midi_rx.recv_timeout(Duration::from_millis(2)) {
                     Ok((from, message)) => {
+                        if let Ok(mut take) = take.lock() {
+                            take.capture(&message);
+                        }
                         let patch = live.lock().map(|patch| patch.clone()).unwrap_or_default();
                         if debug.load(Ordering::Relaxed) {
                             let _ = router_events.send(EngineEvent::Debug(format!(
@@ -289,7 +302,12 @@ impl Engine {
             _virtual_ins: virtual_ins,
             events: events_rx,
             rtp,
+            play_tx,
         })
+    }
+
+    pub fn playback_sender(&self) -> Sender<Vec<u8>> {
+        self.play_tx.clone()
     }
 
     pub fn poll(&self) -> Vec<EngineEvent> {

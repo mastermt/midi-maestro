@@ -19,6 +19,7 @@ Esta é uma reimplementação independente em Rust e [egui](https://github.com/e
 - Cria portas MIDI virtuais de entrada e de saída no Linux e no macOS. No Windows, a saída virtual é criada pelo Windows MIDI Services, no Windows 11 25H2 ou mais recente, e não depende do loopMIDI. A entrada virtual no Windows ainda pede o driver do loopMIDI (`teVirtualMIDI64.dll`). Sem esse driver, crie a porta de entrada no loopMIDI e escolha-a num nó MIDI comum.
 - Abre uma sessão RTP-MIDI em cada nó. O primeiro nó usa as portas 5004 e 5005, e o seguinte usa o próximo par livre. O modo servidor aceita convites. O modo cliente informa o IP e a porta e usa **Conectar**. A porta de controle é par, e a de dados é a seguinte. **Aplicar** troca o par sem travar a janela. Esta sessão não envia diário de recuperação.
 - Mostra um registro de tráfego, com opção de depurar cada mensagem MIDI.
+- O menu **Transcrição** abre um piano roll separado. **Gravar** guarda na memória as mensagens das entradas abertas, com o instante, a velocidade, a duração das notas e os controles da execução. **Parar** encerra a gravação. **Iniciar** reproduz a tomada nas saídas abertas e move o cursor no piano roll. **Salvar MIDI...** grava um arquivo `.mid`.
 - Guarda o grafo, as portas e as preferências.
 - O menu **Arquivo** salva o mapeamento atual num arquivo JSON e abre esse arquivo em outro computador. O arquivo leva os nós, os cabos, as portas escolhidas e as alterações MIDI. O tema e as outras preferências ficam só neste computador.
 
@@ -86,6 +87,7 @@ O arquivo gerado é `target/x86_64-pc-windows-gnu/release/midi-maestro.exe`.
 6. Os indicadores do nó piscam quando há tráfego.
 7. Marque **Depurar mensagens MIDI** para ver cada mensagem no registro.
 8. Desligue a chave do nó serial antes de gravar outro firmware no Arduino, porque o nó ocupa a porta.
+9. Em **Transcrição → Piano roll...**, abra a entrada que vai tocar, clique em **Gravar**, toque e clique em **Parar**. O piano roll mostra a altura, a duração e a velocidade de cada nota. A faixa de baixo mostra expressão, modulação, pressão ou pitch bend, quando essas mensagens chegaram. **Iniciar** toca a tomada de novo. **Salvar MIDI...** abre o caminho do arquivo. **Procurar...** usa a janela de arquivos do sistema quando ela está disponível. **Salvar** grava o `.mid`.
 
 Num nó RTP-MIDI, escolha **Servidor** para aceitar convites, ou **Cliente**, informe o IP e a porta de controle do outro computador e clique em **Conectar**. O nome do computador também vale: o cliente prefere o endereço IPv4 quando o nome tem os dois. O indicador fica amarelo enquanto espera, verde quando a sessão abre e vermelho se a porta não puder ser aberta ou se o outro lado não responder. No outro lado, use a porta de controle e a porta seguinte para os dados. O firewall dos dois computadores precisa deixar passar essas duas portas UDP.
 
