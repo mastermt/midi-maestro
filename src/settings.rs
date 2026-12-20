@@ -46,6 +46,9 @@ pub struct Settings {
     pub patch: SavedPatch,
     #[serde(default)]
     pub theme: ThemeSettings,
+    /// `None` follows the operating system. A saved choice stays until the user changes it.
+    #[serde(default)]
+    pub language: Option<crate::i18n::Language>,
 }
 
 impl Default for Settings {
@@ -64,6 +67,7 @@ impl Default for Settings {
             debug: false,
             patch: SavedPatch::default(),
             theme: ThemeSettings::default(),
+            language: None,
         }
     }
 }
@@ -74,9 +78,12 @@ impl Settings {
             .and_then(|path| fs::read_to_string(path).ok())
             .or_else(|| legacy_settings_path().and_then(|path| fs::read_to_string(path).ok()));
         let Some(text) = text else {
-            return Self::default();
+            let settings = Self::default();
+            crate::i18n::set_current(crate::i18n::resolve(settings.language));
+            return settings;
         };
         let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
+        crate::i18n::set_current(crate::i18n::resolve(settings.language));
         settings.normalize_outputs();
         settings.ensure_patch();
         settings
@@ -84,7 +91,12 @@ impl Settings {
 
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = settings_path() else {
-            return Err("não foi possível localizar o diretório de configuração".into());
+            return Err(crate::i18n::t(
+                "could not find the configuration directory",
+                "não foi possível localizar o diretório de configuração",
+                "no se pudo encontrar el directorio de configuración",
+            )
+            .into());
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -122,11 +134,12 @@ impl Settings {
             }
             return;
         }
+        let language = crate::i18n::resolve(self.language);
         let mut next_id = 1u64;
         let mut place = |kind: NodeKind, port: String, baud: u32, rules: Vec<crate::mapping::MapRule>, x: f32, y: f32| {
             let id = next_id;
             next_id += 1;
-            let mut node = PatchNode::new(id, kind, id as usize);
+            let mut node = PatchNode::new_in(id, kind, id as usize, language);
             node.port = port;
             node.baud_rate = baud;
             node.rules = rules;
@@ -252,6 +265,23 @@ mod tests {
     }
 
     #[test]
+    fn migrated_nodes_follow_the_saved_language() {
+        let mut settings = Settings::default();
+        settings.language = Some(crate::i18n::Language::Portuguese);
+        settings.last_midi_in = "Teclado".into();
+        settings.midi_outputs[0].port = "Sintetizador".into();
+        settings.ensure_patch();
+        let names: Vec<&str> = settings
+            .patch
+            .nodes
+            .iter()
+            .map(|saved| saved.node.name.as_str())
+            .collect();
+        assert!(names.iter().any(|name| name.starts_with("MIDI entrada")));
+        assert!(names.iter().any(|name| name.starts_with("MIDI saída")));
+    }
+
+    #[test]
     fn settings_round_trip_through_json() {
         let mut settings = Settings::default();
         settings.last_serial_port = "/dev/ttyUSB0".into();
@@ -260,5 +290,34 @@ mod tests {
         let text = serde_json::to_string(&settings).unwrap();
         let loaded: Settings = serde_json::from_str(&text).unwrap();
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn settings_without_a_language_follow_the_system() {
+        let loaded: Settings = serde_json::from_str(
+            r#"{
+                "last_serial_port": "",
+                "last_midi_in": "",
+                "last_midi_out": "",
+                "baud_rate": 115200,
+                "data_bits": 8,
+                "parity": "none",
+                "stop_bits": 1,
+                "flow_control": "none",
+                "scrollback": 75,
+                "debug": false
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(loaded.language, None);
+    }
+
+    #[test]
+    fn a_saved_language_round_trips() {
+        let mut settings = Settings::default();
+        settings.language = Some(crate::i18n::Language::Spanish);
+        let text = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.language, Some(crate::i18n::Language::Spanish));
     }
 }

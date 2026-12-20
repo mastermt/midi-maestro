@@ -27,7 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const NOT_CONNECTED: &str = "(não conectado)";
 
 #[derive(Clone, Copy)]
 enum MappingDialog {
@@ -101,6 +100,7 @@ impl SerialMidiApp {
 
     pub fn new() -> Self {
         let mut settings = Settings::load();
+        midi_maestro::i18n::set_current(midi_maestro::i18n::resolve(settings.language));
         settings.normalize_outputs();
         settings.ensure_patch();
         let snarl = snarl_from_patch(&settings.patch);
@@ -144,12 +144,12 @@ impl SerialMidiApp {
         app.adopt_rtp_nodes();
         app.sync_engine();
         app.push_log(
-            "Clique num ícone da barra para criar um nó. Arraste de uma saída até uma entrada para ligar o cabo."
+            tr("Click a bar icon to create a node. Drag from an output to an input to connect the cable.", "Clique num ícone da barra para criar um nó. Arraste de uma saída até uma entrada para ligar o cabo.", "Pulse un icono de la barra para crear un nodo. Arrastre de una salida a una entrada para conectar el cable.")
                 .into(),
         );
         if !virtual_ports_available() {
             app.push_log(
-                "No Windows, a saída virtual precisa do Windows MIDI Services (Windows 11 25H2) ou do loopMIDI. A entrada virtual precisa do loopMIDI."
+                tr("On Windows, virtual output needs Windows MIDI Services (Windows 11 25H2) or loopMIDI. Virtual input needs loopMIDI.", "No Windows, a saída virtual precisa do Windows MIDI Services (Windows 11 25H2) ou do loopMIDI. A entrada virtual precisa do loopMIDI.", "En Windows, la salida virtual necesita Windows MIDI Services (Windows 11 25H2) o loopMIDI. La entrada virtual necesita loopMIDI.")
                     .into(),
             );
         }
@@ -160,11 +160,11 @@ impl SerialMidiApp {
         self.serial_ports = list_serial_ports();
         match list_midi_inputs() {
             Ok(ports) => self.midi_ins = ports,
-            Err(err) => self.push_log(format!("Falha ao listar entradas MIDI: {err}")),
+            Err(err) => self.push_log(format!("{}: {err}", tr("Could not list MIDI inputs", "Falha ao listar entradas MIDI", "No se pudieron listar las entradas MIDI"))),
         }
         match list_midi_outputs() {
             Ok(ports) => self.midi_outs = ports,
-            Err(err) => self.push_log(format!("Falha ao listar saídas MIDI: {err}")),
+            Err(err) => self.push_log(format!("{}: {err}", tr("Could not list MIDI outputs", "Falha ao listar saídas MIDI", "No se pudieron listar las salidas MIDI"))),
         }
     }
 
@@ -203,6 +203,12 @@ impl SerialMidiApp {
         patch
     }
 
+    fn choose_language(&mut self, language: Option<midi_maestro::i18n::Language>) {
+        self.settings.language = language;
+        midi_maestro::i18n::set_current(midi_maestro::i18n::resolve(language));
+        self.persist();
+    }
+
     fn persist(&mut self) {
         self.settings.patch = self.snapshot_patch();
         publish_live(&self.live, &self.settings.patch);
@@ -221,13 +227,13 @@ impl SerialMidiApp {
     fn browse_mapping_path(&mut self, dialog: MappingDialog) {
         let picked = match dialog {
             MappingDialog::Save => rfd::FileDialog::new()
-                .set_title("Salvar mapeamento")
-                .add_filter("Mapeamento JSON", &["json"])
-                .set_file_name("mapeamento.json")
+                .set_title(tr("Save mapping", "Salvar mapeamento", "Guardar mapeo"))
+                .add_filter(tr("JSON mapping", "Mapeamento JSON", "Mapeo JSON"), &["json"])
+                .set_file_name(tr("mapping.json", "mapeamento.json", "mapeo.json"))
                 .save_file(),
             MappingDialog::Open => rfd::FileDialog::new()
-                .set_title("Abrir mapeamento")
-                .add_filter("Mapeamento JSON", &["json"])
+                .set_title(tr("Open mapping", "Abrir mapeamento", "Abrir mapeo"))
+                .add_filter(tr("JSON mapping", "Mapeamento JSON", "Mapeo JSON"), &["json"])
                 .pick_file(),
         };
         if let Some(path) = picked {
@@ -243,7 +249,7 @@ impl SerialMidiApp {
                 self.last_error = None;
                 self.mapping_path = path.display().to_string();
                 self.mapping_dialog = None;
-                self.push_log(format!("Mapeamento salvo em {}.", path.display()));
+                self.push_log(format!("{} {}.", tr("Mapping saved to", "Mapeamento salvo em", "Mapeo guardado en"), path.display()));
             }
             Err(err) => {
                 self.last_error = Some(err.clone());
@@ -272,37 +278,38 @@ impl SerialMidiApp {
         };
         let mut open = true;
         let title = match dialog {
-            MappingDialog::Save => "Salvar mapeamento",
-            MappingDialog::Open => "Abrir mapeamento",
+            MappingDialog::Save => tr("Save mapping", "Salvar mapeamento", "Guardar mapeo"),
+            MappingDialog::Open => tr("Open mapping", "Abrir mapeamento", "Abrir mapeo"),
         };
         let mut browse = false;
         let mut confirm = false;
         egui::Window::new(title)
+            .id(egui::Id::unique("mapping-dialog"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(620.0)
             .default_pos(egui::pos2(80.0, 160.0))
             .show(ctx, |ui| {
-                ui.label("Arquivo JSON do mapeamento atual.");
+                ui.label(tr("JSON file of the current mapping.", "Arquivo JSON do mapeamento atual.", "Archivo JSON del mapeo actual."));
                 ui.label(
-                    RichText::new("Leva os nós, os cabos, as portas e as alterações MIDI.")
+                    RichText::new(tr("It carries the nodes, cables, ports, and MIDI changes.", "Leva os nós, os cabos, as portas e as alterações MIDI.", "Lleva los nodos, los cables, los puertos y los cambios MIDI."))
                         .weak(),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Caminho");
+                    ui.label(tr("Path", "Caminho", "Ruta"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.mapping_path)
                             .desired_width(ui.available_width()),
                     );
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Procurar...").clicked() {
+                    if ui.button(tr("Browse...", "Procurar...", "Examinar...")).clicked() {
                         browse = true;
                     }
                     let action = match dialog {
-                        MappingDialog::Save => "Salvar",
-                        MappingDialog::Open => "Abrir",
+                        MappingDialog::Save => tr("Save", "Salvar", "Guardar"),
+                        MappingDialog::Open => tr("Open", "Abrir", "Abrir"),
                     };
                     if ui.button(action).clicked() {
                         confirm = true;
@@ -326,7 +333,7 @@ impl SerialMidiApp {
         if self.engine.is_some() {
             self.halt_playback();
             self.engine = None;
-            self.push_log("Portas fechadas para abrir o mapeamento.".into());
+            self.push_log(tr("Ports closed to open the mapping.", "Portas fechadas para abrir o mapeamento.", "Puertos cerrados para abrir el mapeo.").into());
         }
         let mut patch = patch;
         close_serial_patch(&mut patch);
@@ -340,12 +347,14 @@ impl SerialMidiApp {
         self.persist();
         self.sync_engine();
         self.last_error = None;
-        self.push_log(format!("Mapeamento aberto de {source}."));
+        self.push_log(format!("{} {source}.", tr("Mapping opened from", "Mapeamento aberto de", "Mapeo abierto desde")));
         let missing = self.missing_saved_ports();
         if !missing.is_empty() {
             self.push_log(format!(
-                "Neste computador não aparecem estas portas: {}. Escolha a porta de novo em cada nó.",
-                missing.join(", ")
+                "{}: {}. {}",
+                tr("These ports are not on this computer", "Neste computador não aparecem estas portas", "Estos puertos no aparecen en este equipo"),
+                missing.join(", "),
+                tr("Choose the port again on each node.", "Escolha a porta de novo em cada nó.", "Elija el puerto de nuevo en cada nodo.")
             ));
         }
     }
@@ -378,7 +387,7 @@ impl SerialMidiApp {
         publish_live(&self.live, &self.settings.patch);
         if !engine_needed(&self.settings.patch) {
             if was_running {
-                self.push_log("Portas fechadas.".into());
+                self.push_log(tr("Ports closed.", "Portas fechadas.", "Puertos cerrados.").into());
             }
             return;
         }
@@ -394,7 +403,7 @@ impl SerialMidiApp {
             Ok(engine) => {
                 self.engine = Some(engine);
                 if !was_running {
-                    self.push_log("Portas abertas.".into());
+                    self.push_log(tr("Ports open.", "Portas abertas.", "Puertos abiertos.").into());
                 }
             }
             Err(err) => {
@@ -433,7 +442,9 @@ impl SerialMidiApp {
             .count();
         if count >= MAX_NODES_PER_KIND {
             self.push_log(format!(
-                "O limite é de {MAX_NODES_PER_KIND} nós de {}.",
+                "{} {MAX_NODES_PER_KIND} {} {}.",
+                tr("The limit is", "O limite é de", "El límite es de"),
+                tr("nodes of", "nós de", "nodos de"),
                 kind.title()
             ));
             return;
@@ -488,31 +499,31 @@ impl eframe::App for SerialMidiApp {
         self.apply_theme_if_needed(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Arquivo", |ui| {
-                    if ui.button("Salvar mapeamento...").clicked() {
+                ui.menu_button(tr("File", "Arquivo", "Archivo"), |ui| {
+                    if ui.button(tr("Save mapping...", "Salvar mapeamento...", "Guardar mapeo...")).clicked() {
                         ui.close();
                         self.begin_mapping_dialog(MappingDialog::Save);
                     }
-                    if ui.button("Abrir mapeamento...").clicked() {
+                    if ui.button(tr("Open mapping...", "Abrir mapeamento...", "Abrir mapeo...")).clicked() {
                         ui.close();
                         self.begin_mapping_dialog(MappingDialog::Open);
                     }
-                    if ui.button("Preferências...").clicked() {
+                    if ui.button(tr("Preferences...", "Preferências...", "Preferencias...")).clicked() {
                         self.show_settings = true;
                         ui.close();
                     }
-                    if ui.button("Sair").clicked() {
+                    if ui.button(tr("Quit", "Sair", "Salir")).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
-                ui.menu_button("Transcrição", |ui| {
+                ui.menu_button(tr("Transcription", "Transcrição", "Transcripción"), |ui| {
                     if ui.button("Piano roll...").clicked() {
                         self.show_transcription = true;
                         ui.close();
                     }
                 });
-                ui.menu_button("Estilo", |ui| {
-                    if ui.button("Temas...").clicked() {
+                ui.menu_button(tr("Style", "Estilo", "Estilo"), |ui| {
+                    if ui.button(tr("Themes...", "Temas...", "Temas...")).clicked() {
                         self.show_theme = true;
                         ui.close();
                     }
@@ -531,10 +542,34 @@ impl eframe::App for SerialMidiApp {
                         }
                     }
                 });
-                ui.menu_button("Ajuda", |ui| {
-                    if ui.button("Sobre").clicked() {
+                ui.menu_button(tr("Help", "Ajuda", "Ayuda"), |ui| {
+                    if ui.button(tr("About", "Sobre", "Acerca de")).clicked() {
                         self.show_about = true;
                         ui.close();
+                    }
+                });
+                ui.menu_button(tr("Language", "Idioma", "Idioma"), |ui| {
+                    if ui
+                        .selectable_label(
+                            self.settings.language.is_none(),
+                            tr("System", "Sistema", "Sistema"),
+                        )
+                        .clicked()
+                    {
+                        self.choose_language(None);
+                        ui.close();
+                    }
+                    for language in midi_maestro::i18n::Language::ALL {
+                        if ui
+                            .selectable_label(
+                                self.settings.language == Some(language),
+                                language.native_name(),
+                            )
+                            .clicked()
+                        {
+                            self.choose_language(Some(language));
+                            ui.close();
+                        }
                     }
                 });
             });
@@ -545,14 +580,14 @@ impl eframe::App for SerialMidiApp {
                 if theme::on_off_button(
                     ui,
                     &mut self.settings.debug,
-                    "Depurar mensagens MIDI",
+                    tr("Debug MIDI messages", "Depurar mensagens MIDI", "Depurar mensajes MIDI"),
                     &self.settings.theme,
                 ) {
                     self.debug_enabled
                         .store(self.settings.debug, Ordering::Relaxed);
                     self.persist();
                 }
-                if ui.button("Limpar registro").clicked() {
+                if ui.button(tr("Clear log", "Limpar registro", "Limpiar registro")).clicked() {
                     self.log.clear();
                 }
             });
@@ -561,7 +596,7 @@ impl eframe::App for SerialMidiApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if self.log.is_empty() {
-                        ui.label(RichText::new("Sem mensagens.").weak());
+                        ui.label(RichText::new(tr("No messages.", "Sem mensagens.", "Sin mensajes.")).weak());
                     }
                     for line in &self.log {
                         ui.monospace(line);
@@ -734,7 +769,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         ui: &mut egui::Ui,
         _snarl: &mut Snarl<PatchNode>,
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        ui.label("entra");
+        ui.label(tr("in", "entra", "entra"));
         PinInfo::circle()
             .with_fill(ThemeColors::color(self.theme.colors.accent))
             .with_wire_color(ThemeColors::color(self.theme.colors.on))
@@ -746,7 +781,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         ui: &mut egui::Ui,
         _snarl: &mut Snarl<PatchNode>,
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        ui.label("sai");
+        ui.label(tr("out", "sai", "sale"));
         PinInfo::circle()
             .with_fill(ThemeColors::color(self.theme.colors.on))
             .with_wire_color(ThemeColors::color(self.theme.colors.on))
@@ -777,7 +812,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
             let gear = if item.expanded { "▾" } else { "⚙" };
             if ui
                 .button(gear)
-                .on_hover_text("Configurar porta e alterações MIDI")
+                .on_hover_text(tr("Configure port and MIDI changes", "Configurar porta e alterações MIDI", "Configurar puerto y cambios MIDI"))
                 .clicked()
             {
                 if let Some(node) = snarl.get_node_mut(node) {
@@ -815,7 +850,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                     }
                     if ui
                         .button("⚙")
-                        .on_hover_text("Configurar porta e alterações MIDI")
+                        .on_hover_text(tr("Configure port and MIDI changes", "Configurar porta e alterações MIDI", "Configurar puerto y cambios MIDI"))
                         .clicked()
                     {
                         if let Some(item) = snarl.get_node_mut(node) {
@@ -844,7 +879,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         let mut rules_changed = false;
         if let Some(item) = snarl.get_node_mut(node) {
             ui.horizontal(|ui| {
-                ui.label("Nome");
+                ui.label(tr("Name", "Nome", "Nombre"));
                 if ui.text_edit_singleline(&mut item.name).changed() {
                     ports_changed = true;
                 }
@@ -882,9 +917,9 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
             }
 
             ui.separator();
-            ui.label("Alterações MIDI neste nó");
+            ui.label(tr("MIDI changes on this node", "Alterações MIDI neste nó", "Cambios MIDI en este nodo"));
             ui.label(
-                RichText::new("Valem para o que chega neste nó, na ordem da lista.")
+                RichText::new(tr("They apply to what arrives at this node, in list order.", "Valem para o que chega neste nó, na ordem da lista.", "Valen para lo que llega a este nodo, en el orden de la lista."))
                     .weak(),
             );
             let mut remove_rule = None;
@@ -894,7 +929,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                     if edit_rule(ui, item.id, rule_index, rule) {
                         rules_changed = true;
                     }
-                    if ui.button("Tirar").clicked() {
+                    if ui.button(tr("Remove", "Tirar", "Quitar")).clicked() {
                         remove_rule = Some(rule_index);
                     }
                 });
@@ -912,11 +947,11 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("Recolher").clicked() {
+                if ui.button(tr("Collapse", "Recolher", "Contraer")).clicked() {
                     item.expanded = false;
                     rules_changed = true;
                 }
-                if ui.button("Remover nó").clicked() {
+                if ui.button(tr("Remove node", "Remover nó", "Quitar nodo")).clicked() {
                     self.remove = Some(node);
                 }
             });
@@ -954,7 +989,7 @@ impl SnarlViewer<PatchNode> for PatchViewer<'_> {
         ui: &mut egui::Ui,
         _snarl: &mut Snarl<PatchNode>,
     ) {
-        if ui.button("Remover nó").clicked() {
+        if ui.button(tr("Remove node", "Remover nó", "Quitar nodo")).clicked() {
             self.remove = Some(node);
             ui.close();
         }
@@ -973,12 +1008,12 @@ impl SerialMidiApp {
     fn theme_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut changed = false;
-        egui::Window::new("Temas de estilo")
+        egui::Window::new(tr("Style themes", "Temas de estilo", "Temas de estilo")).id(egui::Id::unique("style-themes"))
             .open(&mut open)
             .collapsible(false)
             .default_width(420.0)
             .show(ctx, |ui| {
-                ui.label("Escolha um tema e, se quiser, ajuste fonte, cores e botões.");
+                ui.label(tr("Choose a theme and, if you want, adjust font, colors, and buttons.", "Escolha um tema e, se quiser, ajuste fonte, cores e botões.", "Elija un tema y, si quiere, ajuste la fuente, los colores y los botones."));
                 ui.horizontal_wrapped(|ui| {
                     for preset in ThemePreset::ALL {
                         if preset == ThemePreset::Personalizado {
@@ -994,10 +1029,10 @@ impl SerialMidiApp {
                     }
                 });
                 if self.settings.theme.preset == ThemePreset::Personalizado {
-                    ui.label("Este tema foi personalizado.");
+                    ui.label(tr("This theme was customized.", "Este tema foi personalizado.", "Este tema fue personalizado."));
                 }
                 ui.separator();
-                ui.label("Fonte");
+                ui.label(tr("Font", "Fonte", "Fuente"));
                 ui.horizontal_wrapped(|ui| {
                     for font in FontChoice::ALL {
                         if ui
@@ -1011,7 +1046,7 @@ impl SerialMidiApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Tamanho");
+                    ui.label(tr("Size", "Tamanho", "Tamaño"));
                     if ui
                         .add(egui::Slider::new(&mut self.settings.theme.font_size, 11.0..=22.0))
                         .changed()
@@ -1021,7 +1056,7 @@ impl SerialMidiApp {
                     }
                 });
                 ui.separator();
-                ui.label("Botões");
+                ui.label(tr("Buttons", "Botões", "Botones"));
                 ui.horizontal_wrapped(|ui| {
                     for style in ButtonStyle::ALL {
                         if ui
@@ -1038,34 +1073,34 @@ impl SerialMidiApp {
                     }
                 });
                 ui.separator();
-                ui.label("Cores");
+                ui.label(tr("Colors", "Cores", "Colores"));
                 let mut colors_changed = false;
                 egui::Grid::new("theme-colors").show(ui, |ui| {
                     colors_changed |=
-                        color_row(ui, "Fundo", &mut self.settings.theme.colors.background);
-                    colors_changed |= color_row(ui, "Painel", &mut self.settings.theme.colors.panel);
-                    colors_changed |= color_row(ui, "Texto", &mut self.settings.theme.colors.text);
+                        color_row(ui, tr("Background", "Fundo", "Fondo"), &mut self.settings.theme.colors.background);
+                    colors_changed |= color_row(ui, tr("Panel", "Painel", "Panel"), &mut self.settings.theme.colors.panel);
+                    colors_changed |= color_row(ui, tr("Text", "Texto", "Texto"), &mut self.settings.theme.colors.text);
                     colors_changed |=
-                        color_row(ui, "Destaque", &mut self.settings.theme.colors.accent);
-                    colors_changed |= color_row(ui, "Botão", &mut self.settings.theme.colors.button);
+                        color_row(ui, tr("Accent", "Destaque", "Acento"), &mut self.settings.theme.colors.accent);
+                    colors_changed |= color_row(ui, tr("Button", "Botão", "Botón"), &mut self.settings.theme.colors.button);
                     colors_changed |= color_row(
                         ui,
-                        "Texto do botão",
+                        tr("Button text", "Texto do botão", "Texto del botón"),
                         &mut self.settings.theme.colors.button_text,
                     );
-                    colors_changed |= color_row(ui, "Ligado", &mut self.settings.theme.colors.on);
+                    colors_changed |= color_row(ui, tr("On", "Ligado", "Encendido"), &mut self.settings.theme.colors.on);
                     colors_changed |=
-                        color_row(ui, "Desligado", &mut self.settings.theme.colors.off);
+                        color_row(ui, tr("Off", "Desligado", "Apagado"), &mut self.settings.theme.colors.off);
                 });
                 if colors_changed {
                     self.settings.theme.mark_custom();
                     changed = true;
                 }
                 ui.separator();
-                ui.label("Prévia");
+                ui.label(tr("Preview", "Prévia", "Vista previa"));
                 let mut preview_on = true;
-                theme::on_off_button(ui, &mut preview_on, "Ligado", &self.settings.theme);
-                let _ = ui.button("Botão de exemplo");
+                theme::on_off_button(ui, &mut preview_on, tr("On", "Ligado", "Encendido"), &self.settings.theme);
+                let _ = ui.button(tr("Sample button", "Botão de exemplo", "Botón de ejemplo"));
             });
         if changed {
             self.applied_theme = None;
@@ -1077,13 +1112,13 @@ impl SerialMidiApp {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("Preferências")
+        egui::Window::new(tr("Preferences", "Preferências", "Preferencias")).id(egui::Id::unique("preferences"))
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("Estes valores valem para as portas seriais abertas.");
+                ui.label(tr("These values apply to open serial ports.", "Estes valores valem para as portas seriais abertas.", "Estos valores valen para los puertos seriales abiertos."));
                 egui::Grid::new("serial-settings").show(ui, |ui| {
-                    ui.label("Bits de dados");
+                    ui.label(tr("Data bits", "Bits de dados", "Bits de datos"));
                     egui::ComboBox::from_id_salt("data-bits")
                         .selected_text(self.settings.data_bits.to_string())
                         .show_ui(ui, |ui| {
@@ -1097,17 +1132,17 @@ impl SerialMidiApp {
                         });
                     ui.end_row();
 
-                    ui.label("Paridade");
+                    ui.label(tr("Parity", "Paridade", "Paridad"));
                     egui::ComboBox::from_id_salt("parity")
                         .selected_text(parity_label(self.settings.parity))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.settings.parity, Parity::None, "Nenhuma");
-                            ui.selectable_value(&mut self.settings.parity, Parity::Odd, "Ímpar");
-                            ui.selectable_value(&mut self.settings.parity, Parity::Even, "Par");
+                            ui.selectable_value(&mut self.settings.parity, Parity::None, tr("None", "Nenhuma", "Ninguna"));
+                            ui.selectable_value(&mut self.settings.parity, Parity::Odd, tr("Odd", "Ímpar", "Impar"));
+                            ui.selectable_value(&mut self.settings.parity, Parity::Even, tr("Even", "Par", "Par"));
                         });
                     ui.end_row();
 
-                    ui.label("Bits de parada");
+                    ui.label(tr("Stop bits", "Bits de parada", "Bits de parada"));
                     egui::ComboBox::from_id_salt("stop-bits")
                         .selected_text(self.settings.stop_bits.to_string())
                         .show_ui(ui, |ui| {
@@ -1116,14 +1151,14 @@ impl SerialMidiApp {
                         });
                     ui.end_row();
 
-                    ui.label("Controle de fluxo");
+                    ui.label(tr("Flow control", "Controle de fluxo", "Control de flujo"));
                     egui::ComboBox::from_id_salt("flow")
                         .selected_text(flow_label(self.settings.flow_control))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.settings.flow_control,
                                 FlowControl::None,
-                                "Nenhum",
+                                tr("None", "Nenhum", "Ninguno"),
                             );
                             ui.selectable_value(
                                 &mut self.settings.flow_control,
@@ -1138,16 +1173,16 @@ impl SerialMidiApp {
                         });
                     ui.end_row();
 
-                    ui.label("Linhas do registro");
+                    ui.label(tr("Log lines", "Linhas do registro", "Líneas del registro"));
                     ui.add(egui::DragValue::new(&mut self.settings.scrollback).range(2..=2000));
                     ui.end_row();
                 });
 
                 ui.horizontal(|ui| {
-                    if ui.button("Restaurar padrões").clicked() {
+                    if ui.button(tr("Restore defaults", "Restaurar padrões", "Restaurar valores")).clicked() {
                         self.settings.reset_serial_defaults();
                     }
-                    if ui.button("Aplicar").clicked() {
+                    if ui.button(tr("Apply", "Aplicar", "Aplicar")).clicked() {
                         apply = true;
                     }
                 });
@@ -1163,14 +1198,14 @@ impl SerialMidiApp {
 
     fn about_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        egui::Window::new("Sobre")
+        egui::Window::new(tr("About", "Sobre", "Acerca de")).id(egui::Id::unique("about"))
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("MIDI Maestro liga portas seriais, MIDI, portas virtuais e RTP-MIDI.");
-                ui.label("Cada porta é um nó. Um cabo copia as mensagens de uma porta para outra.");
-                ui.label("Este programa é uma reimplementação independente em Rust e egui.");
-                ui.label("Não é o projeto original Hairless MIDI<->Serial Bridge.");
+                ui.label(tr("MIDI Maestro connects serial, MIDI, virtual MIDI, and RTP-MIDI ports.", "MIDI Maestro liga portas seriais, MIDI, portas virtuais e RTP-MIDI.", "MIDI Maestro conecta puertos seriales, MIDI, MIDI virtuales y RTP-MIDI."));
+                ui.label(tr("Each port is a node. A cable copies messages from one port to another.", "Cada porta é um nó. Um cabo copia as mensagens de uma porta para outra.", "Cada puerto es un nodo. Un cable copia los mensajes de un puerto a otro."));
+                ui.label(tr("This program is an independent reimplementation in Rust and egui.", "Este programa é uma reimplementação independente em Rust e egui.", "Este programa es una reimplementación independiente en Rust y egui."));
+                ui.label(tr("It is not the original Hairless MIDI<->Serial Bridge project.", "Não é o projeto original Hairless MIDI<->Serial Bridge.", "No es el proyecto original Hairless MIDI<->Serial Bridge."));
             });
         self.show_about = open;
     }
@@ -1188,7 +1223,7 @@ impl SerialMidiApp {
             .as_ref()
             .is_some_and(Engine::has_open_input);
         if !input_open {
-            let notice = "Abra uma porta de entrada antes de gravar.".to_string();
+            let notice = tr("Open an input port before recording.", "Abra uma porta de entrada antes de gravar.", "Abra un puerto de entrada antes de grabar.").to_string();
             self.last_error = Some(notice.clone());
             self.push_log(notice);
             return;
@@ -1198,7 +1233,7 @@ impl SerialMidiApp {
             take.start_record();
         }
         self.last_error = None;
-        self.push_log("Gravação MIDI iniciada.".into());
+        self.push_log(tr("MIDI recording started.", "Gravação MIDI iniciada.", "Grabación MIDI iniciada.").into());
     }
 
     fn start_playback(&mut self) {
@@ -1211,7 +1246,7 @@ impl SerialMidiApp {
             take.begin_play().map(|events| (events, duration_us))
         };
         let Some((events, duration_us)) = played else {
-            let notice = "Grave uma execução antes de iniciar.".to_string();
+            let notice = tr("Record a performance before starting.", "Grave uma execução antes de iniciar.", "Grabe una ejecución antes de iniciar.").to_string();
             self.last_error = Some(notice.clone());
             self.push_log(notice);
             return;
@@ -1229,9 +1264,9 @@ impl SerialMidiApp {
         self.playback_done = Some(done);
         self.last_error = None;
         if self.engine.is_some() {
-            self.push_log("Reproduzindo a gravação nas saídas abertas.".into());
+            self.push_log(tr("Playing the recording on the open outputs.", "Reproduzindo a gravação nas saídas abertas.", "Reproduciendo la grabación en las salidas abiertas.").into());
         } else {
-            self.push_log("Reproduzindo a gravação no piano roll.".into());
+            self.push_log(tr("Playing the recording on the piano roll.", "Reproduzindo a gravação no piano roll.", "Reproduciendo la grabación en el piano roll.").into());
         }
     }
 
@@ -1241,12 +1276,12 @@ impl SerialMidiApp {
             if let Ok(mut take) = self.take.lock() {
                 take.stop();
             }
-            self.push_log("Gravação MIDI parada.".into());
+            self.push_log(tr("MIDI recording stopped.", "Gravação MIDI parada.", "Grabación MIDI detenida.").into());
             return;
         }
         if self.take_transport() == Transport::Playing || self.playback_thread.is_some() {
             self.halt_playback();
-            self.push_log("Reprodução parada.".into());
+            self.push_log(tr("Playback stopped.", "Reprodução parada.", "Reproducción detenida.").into());
         }
     }
 
@@ -1295,7 +1330,7 @@ impl SerialMidiApp {
             }
         });
         let Some(bytes) = bytes else {
-            let notice = "Não há mensagens gravadas para salvar.".to_string();
+            let notice = tr("There are no recorded messages to save.", "Não há mensagens gravadas para salvar.", "No hay mensajes grabados para guardar.").to_string();
             self.last_error = Some(notice.clone());
             self.push_log(notice);
             return;
@@ -1310,9 +1345,9 @@ impl SerialMidiApp {
 
     fn browse_midi_path(&mut self) {
         let picked = rfd::FileDialog::new()
-            .set_title("Salvar arquivo MIDI")
-            .add_filter("Arquivo MIDI", &["mid", "midi"])
-            .set_file_name("transcricao.mid")
+            .set_title(tr("Save MIDI file", "Salvar arquivo MIDI", "Guardar archivo MIDI"))
+            .add_filter(tr("MIDI file", "Arquivo MIDI", "Archivo MIDI"), &["mid", "midi"])
+            .set_file_name(tr("transcription.mid", "transcricao.mid", "transcripcion.mid"))
             .save_file();
         if let Some(path) = picked {
             self.midi_save_path = with_mid_extension(&path).display().to_string();
@@ -1330,7 +1365,7 @@ impl SerialMidiApp {
                 self.midi_save_open = false;
                 self.pending_midi = None;
                 self.last_error = None;
-                self.push_log(format!("Arquivo MIDI salvo em {}.", path.display()));
+                self.push_log(format!("{} {}.", tr("MIDI file saved to", "Arquivo MIDI salvo em", "Archivo MIDI guardado en"), path.display()));
             }
             Err(err) => {
                 self.last_error = Some(err.clone());
@@ -1346,25 +1381,25 @@ impl SerialMidiApp {
         let mut open = true;
         let mut browse = false;
         let mut confirm = false;
-        egui::Window::new("Salvar arquivo MIDI")
+        egui::Window::new(tr("Save MIDI file", "Salvar arquivo MIDI", "Guardar archivo MIDI")).id(egui::Id::unique("save-midi"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
-                ui.label("A tomada atual vai para um arquivo MIDI padrão.");
+                ui.label(tr("The current take goes to a standard MIDI file.", "A tomada atual vai para um arquivo MIDI padrão.", "La toma actual va a un archivo MIDI estándar."));
                 ui.horizontal(|ui| {
-                    ui.label("Caminho");
+                    ui.label(tr("Path", "Caminho", "Ruta"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.midi_save_path)
                             .desired_width(ui.available_width()),
                     );
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Procurar...").clicked() {
+                    if ui.button(tr("Browse...", "Procurar...", "Examinar...")).clicked() {
                         browse = true;
                     }
-                    if ui.button("Salvar").clicked() {
+                    if ui.button(tr("Save", "Salvar", "Guardar")).clicked() {
                         confirm = true;
                     }
                 });
@@ -1397,7 +1432,7 @@ impl SerialMidiApp {
             notes: take.notes(),
             curve: take.performance_curve(),
         });
-        egui::Window::new("Transcrição MIDI")
+        egui::Window::new(tr("MIDI transcription", "Transcrição MIDI", "Transcripción MIDI")).id(egui::Id::unique("midi-transcription"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1405,19 +1440,19 @@ impl SerialMidiApp {
             .default_pos(egui::pos2(120.0, 90.0))
             .show(ctx, |ui| {
                 ui.label(
-                    "Grava as mensagens que chegam das entradas abertas, com o tempo, a velocidade e os controles da execução.",
+                    tr("Records messages from the open inputs, with timing, velocity, and the performance controls.", "Grava as mensagens que chegam das entradas abertas, com o tempo, a velocidade e os controles da execução.", "Graba los mensajes que llegan de las entradas abiertas, con el tiempo, la velocidad y los controles de la ejecución."),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Gravar").clicked() {
+                    if ui.button(tr("Record", "Gravar", "Grabar")).clicked() {
                         record = true;
                     }
-                    if ui.button("Iniciar").clicked() {
+                    if ui.button(tr("Start", "Iniciar", "Iniciar")).clicked() {
                         start = true;
                     }
-                    if ui.button("Parar").clicked() {
+                    if ui.button(tr("Stop", "Parar", "Detener")).clicked() {
                         stop = true;
                     }
-                    if ui.button("Salvar MIDI...").clicked() {
+                    if ui.button(tr("Save MIDI...", "Salvar MIDI...", "Guardar MIDI...")).clicked() {
                         save = true;
                     }
                 });
@@ -1456,16 +1491,18 @@ struct TakeView {
 fn transport_label(view: &TakeView) -> String {
     let seconds = view.duration_us as f32 / 1_000_000.0;
     let state = match view.transport {
-        Transport::Idle if view.event_count == 0 => "Parado",
-        Transport::Idle => "Tomada pronta",
-        Transport::Recording => "Gravando",
-        Transport::Playing => "Reproduzindo",
+        Transport::Idle if view.event_count == 0 => tr("Stopped", "Parado", "Detenido"),
+        Transport::Idle => tr("Take ready", "Tomada pronta", "Toma lista"),
+        Transport::Recording => tr("Recording", "Gravando", "Grabando"),
+        Transport::Playing => tr("Playing", "Reproduzindo", "Reproduciendo"),
     };
     format!(
-        "{state} · {:.1} s · {} mensagens · {} notas",
+        "{state} · {:.1} s · {} {} · {} {}",
         seconds,
         view.event_count,
-        view.notes.len()
+        tr("messages", "mensagens", "mensajes"),
+        view.notes.len(),
+        tr("notes", "notas", "notas")
     )
 }
 
@@ -1572,7 +1609,7 @@ fn draw_piano_roll(ui: &mut egui::Ui, view: &TakeView, theme: &ThemeSettings) {
         painter.text(
             curve_plot.center(),
             egui::Align2::CENTER_CENTER,
-            "Expressão, pressão e pitch bend aparecem aqui.",
+            tr("Expression, pressure, and pitch bend appear here.", "Expressão, pressão e pitch bend aparecem aqui.", "Expresión, presión y pitch bend aparecen aquí."),
             egui::FontId::proportional(12.0),
             text.gamma_multiply(0.7),
         );
@@ -1648,7 +1685,7 @@ fn wait_until(started: Instant, at_us: u64, stop: &AtomicBool) -> bool {
 fn default_midi_path() -> String {
     std::env::current_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("transcricao.mid")
+        .join(tr("transcription.mid", "transcricao.mid", "transcripcion.mid"))
         .display()
         .to_string()
 }
@@ -1656,7 +1693,7 @@ fn default_midi_path() -> String {
 fn default_mapping_path() -> String {
     std::env::current_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("mapeamento.json")
+        .join(tr("mapping.json", "mapeamento.json", "mapeo.json"))
         .display()
         .to_string()
 }
@@ -1665,16 +1702,16 @@ impl PatchViewer<'_> {
     fn rtp_controls(&mut self, ui: &mut egui::Ui, node: NodeId, item: &mut PatchNode) {
         rtp_status_label(ui, self.rtp_status.get(&item.id));
         ui.horizontal(|ui| {
-            ui.label("Modo");
+            ui.label(tr("Mode", "Modo", "Modo"));
             let mut client = item.rtp_client;
-            ui.selectable_value(&mut client, false, "Servidor");
-            ui.selectable_value(&mut client, true, "Cliente");
+            ui.selectable_value(&mut client, false, tr("Server", "Servidor", "Servidor"));
+            ui.selectable_value(&mut client, true, tr("Client", "Cliente", "Cliente"));
             if client != item.rtp_client {
                 item.rtp_client = client;
                 self.rtp_mode = Some(node);
             }
         });
-        ui.label("Porta local de controle");
+        ui.label(tr("Local control port", "Porta local de controle", "Puerto local de control"));
         let edit = self
             .rtp_edits
             .entry(item.id)
@@ -1685,33 +1722,33 @@ impl PatchViewer<'_> {
             .parse::<u16>()
             .unwrap_or(item.rtp_port)
             .saturating_add(1);
-        ui.label(format!("Dados: {data_port}"));
-        let apply = ui.button("Aplicar").clicked()
+        ui.label(format!("{}: {data_port}", tr("Data", "Dados", "Datos")));
+        let apply = ui.button(tr("Apply", "Aplicar", "Aplicar")).clicked()
             || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
         if apply {
             self.rtp_apply = Some(node);
         }
         if item.rtp_client {
-            ui.label("IP remoto");
+            ui.label(tr("Remote IP", "IP remoto", "IP remoto"));
             ui.text_edit_singleline(&mut item.rtp_host);
             let mut remote = i32::from(item.rtp_remote_port);
             if ui
                 .add(
                     egui::DragValue::new(&mut remote)
                         .range(1024..=65534)
-                        .prefix("porta remota "),
+                        .prefix(tr("remote port ", "porta remota ", "puerto remoto ")),
                 )
                 .changed()
             {
                 item.rtp_remote_port = remote as u16;
             }
-            ui.label("Use o IP do servidor e a porta de controle dele.");
-            if ui.button("Conectar").clicked() {
+            ui.label(tr("Use the server IP and its control port.", "Use o IP do servidor e a porta de controle dele.", "Use la IP del servidor y su puerto de control."));
+            if ui.button(tr("Connect", "Conectar", "Conectar")).clicked() {
                 self.rtp_connect = Some(node);
             }
         } else {
-            ui.label("O servidor aceita o convite de outro computador.");
-            ui.label("A porta de dados é a seguinte. As duas precisam estar livres.");
+            ui.label(tr("The server accepts an invitation from another computer.", "O servidor aceita o convite de outro computador.", "El servidor acepta la invitación de otro equipo."));
+            ui.label(tr("The data port is the next one. Both must be free.", "A porta de dados é a seguinte. As duas precisam estar livres.", "El puerto de datos es el siguiente. Los dos deben estar libres."));
         }
     }
 
@@ -1725,14 +1762,14 @@ impl PatchViewer<'_> {
                 if open && port_missing {
                     open = false;
                     self.serial_notice =
-                        Some("Escolha a porta serial antes de ligar este nó.".into());
+                        Some(tr("Choose the serial port before turning this node on.", "Escolha a porta serial antes de ligar este nó.", "Elija el puerto serial antes de encender este nodo.").into());
                 }
                 if let Some(item) = snarl.get_node_mut(node) {
                     item.serial_open = open;
                 }
                 self.ports_dirty = true;
             }
-            if ui.button("Atualizar portas").clicked() {
+            if ui.button(tr("Refresh ports", "Atualizar portas", "Actualizar puertos")).clicked() {
                 self.refresh_ports = true;
             }
         });
@@ -1806,7 +1843,7 @@ impl SerialMidiApp {
         let port = match text.trim().parse::<u16>() {
             Ok(port) => port,
             Err(_) => {
-                self.rtp_notice("A porta de controle precisa ser um número.");
+                self.rtp_notice(tr("The control port must be a number.", "A porta de controle precisa ser um número.", "El puerto de control debe ser un número."));
                 return;
             }
         };
@@ -1835,7 +1872,7 @@ impl SerialMidiApp {
             return;
         };
         if node.rtp_client && node.rtp_host.trim().is_empty() {
-            self.rtp_notice("Informe o IP remoto antes de conectar.");
+            self.rtp_notice(tr("Enter the remote IP before connecting.", "Informe o IP remoto antes de conectar.", "Indique la IP remota antes de conectar."));
             return;
         }
         self.reconfigure_rtp_node(node_id);
@@ -1942,7 +1979,7 @@ fn short_status(node: &PatchNode) -> String {
     match node.kind {
         NodeKind::VirtualIn | NodeKind::VirtualOut => node.name.clone(),
         NodeKind::Rtp => format!("{} · {}/{}", node.name, node.rtp_port, node.rtp_port.saturating_add(1)),
-        _ if node.port.is_empty() => NOT_CONNECTED.into(),
+        _ if node.port.is_empty() => not_connected().into(),
         _ => node.port.clone(),
     }
 }
@@ -1996,14 +2033,14 @@ fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> b
             .add(
                 egui::DragValue::new(semitones)
                     .range(-12..=12)
-                    .suffix(" semitons"),
+                    .suffix(tr(" semitones", " semitons", " semitonos")),
             )
             .changed(),
         MapRule::Octave { octaves } => ui
             .add(
                 egui::DragValue::new(octaves)
                     .range(-4..=4)
-                    .suffix(" oitavas"),
+                    .suffix(tr(" octaves", " oitavas", " octavas")),
             )
             .changed(),
         MapRule::BlockController { controller } => {
@@ -2024,14 +2061,14 @@ fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> b
                 .add(
                     egui::DragValue::new(&mut from_value)
                         .range(0..=127)
-                        .prefix("de CC "),
+                        .prefix(tr("from CC ", "de CC ", "de CC ")),
                 )
                 .changed();
             let changed_to = ui
                 .add(
                     egui::DragValue::new(&mut to_value)
                         .range(0..=127)
-                        .prefix("para CC "),
+                        .prefix(tr("to CC ", "para CC ", "a CC ")),
                 )
                 .changed();
             *from = from_value as u8;
@@ -2042,15 +2079,15 @@ fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> b
             let mut changed = false;
             egui::ComboBox::from_id_salt(format!("{id}-from"))
                 .selected_text(if *from == 0 {
-                    "qualquer canal".to_string()
+                    tr("any channel", "qualquer canal", "cualquier canal").to_string()
                 } else {
-                    format!("canal {from}")
+                    format!("{} {from}", tr("channel", "canal", "canal"))
                 })
                 .show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(from, 0, "qualquer canal").changed();
+                    changed |= ui.selectable_value(from, 0, tr("any channel", "qualquer canal", "cualquier canal")).changed();
                     for channel in 1..=16 {
                         changed |= ui
-                            .selectable_value(from, channel, format!("canal {channel}"))
+                            .selectable_value(from, channel, format!("{} {channel}", tr("channel", "canal", "canal")))
                             .changed();
                     }
                 });
@@ -2059,7 +2096,7 @@ fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> b
                 .add(
                     egui::DragValue::new(&mut to_value)
                         .range(1..=16)
-                        .prefix("para "),
+                        .prefix(tr("to ", "para ", "a ")),
                 )
                 .changed();
             *to = to_value as u8;
@@ -2087,7 +2124,7 @@ fn edit_rule(ui: &mut egui::Ui, node: u64, rule: usize, item: &mut MapRule) -> b
 
 fn port_combo(ui: &mut egui::Ui, id: &str, current: &mut String, ports: &[String]) {
     let selected = if current.is_empty() {
-        NOT_CONNECTED.to_string()
+        not_connected().to_string()
     } else {
         current.clone()
     };
@@ -2095,7 +2132,7 @@ fn port_combo(ui: &mut egui::Ui, id: &str, current: &mut String, ports: &[String
         .selected_text(selected)
         .width(220.0)
         .show_ui(ui, |ui| {
-            ui.selectable_value(current, String::new(), NOT_CONNECTED);
+            ui.selectable_value(current, String::new(), not_connected());
             for port in ports {
                 ui.selectable_value(current, port.clone(), port);
             }
@@ -2121,16 +2158,24 @@ fn led(ui: &mut egui::Ui, on: bool, theme: &ThemeSettings) {
 
 fn parity_label(parity: Parity) -> &'static str {
     match parity {
-        Parity::None => "Nenhuma",
-        Parity::Odd => "Ímpar",
-        Parity::Even => "Par",
+        Parity::None => tr("None", "Nenhuma", "Ninguna"),
+        Parity::Odd => tr("Odd", "Ímpar", "Impar"),
+        Parity::Even => tr("Even", "Par", "Par"),
     }
 }
 
 fn flow_label(flow: FlowControl) -> &'static str {
     match flow {
-        FlowControl::None => "Nenhum",
+        FlowControl::None => tr("None", "Nenhum", "Ninguno"),
         FlowControl::Hardware => "Hardware",
         FlowControl::Software => "XON/XOFF",
     }
+}
+
+fn tr(english: &'static str, portuguese: &'static str, spanish: &'static str) -> &'static str {
+    midi_maestro::i18n::t(english, portuguese, spanish)
+}
+
+fn not_connected() -> &'static str {
+    tr("(not connected)", "(não conectado)", "(no conectado)")
 }

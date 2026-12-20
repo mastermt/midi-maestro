@@ -27,14 +27,11 @@ impl NodeKind {
     ];
 
     pub fn title(self) -> &'static str {
-        match self {
-            Self::Serial => "Serial",
-            Self::MidiIn => "MIDI entrada",
-            Self::MidiOut => "MIDI saída",
-            Self::VirtualIn => "MIDI virtual entrada",
-            Self::VirtualOut => "MIDI virtual saída",
-            Self::Rtp => "RTP-MIDI",
-        }
+        crate::i18n::node_title(crate::i18n::current(), self)
+    }
+
+    pub fn title_in(self, language: crate::i18n::Language) -> &'static str {
+        crate::i18n::node_title(language, self)
     }
 
     pub fn has_input(self) -> bool {
@@ -89,11 +86,15 @@ fn default_rtp_port() -> u16 {
 
 impl PatchNode {
     pub fn new(id: u64, kind: NodeKind, index: usize) -> Self {
+        Self::new_in(id, kind, index, crate::i18n::current())
+    }
+
+    pub fn new_in(id: u64, kind: NodeKind, index: usize, language: crate::i18n::Language) -> Self {
         let name = match kind {
             NodeKind::VirtualIn => format!("MIDI Maestro In {index}"),
             NodeKind::VirtualOut => format!("MIDI Maestro Out {index}"),
             NodeKind::Rtp => format!("RTP-MIDI {index}"),
-            other => format!("{} {index}", other.title()),
+            other => format!("{} {index}", other.title_in(language)),
         };
         Self {
             id,
@@ -252,13 +253,13 @@ pub fn would_cycle(wires: &[SavedWire], from: u64, to: u64) -> bool {
 
 pub fn connection_allowed(from: &PatchNode, to: &PatchNode, wires: &[SavedWire]) -> Result<(), &'static str> {
     if !from.kind.has_output() {
-        return Err("esta porta não tem saída");
+        return Err("no-output");
     }
     if !to.kind.has_input() {
-        return Err("esta porta não tem entrada");
+        return Err("no-input");
     }
     if would_cycle(wires, from.id, to.id) {
-        return Err("esse cabo fecharia um ciclo");
+        return Err("cycle");
     }
     Ok(())
 }

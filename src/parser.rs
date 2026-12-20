@@ -98,7 +98,13 @@ impl SerialMidiParser {
 
         if !matches!(self.expected, Expected::Idle) {
             events.push(ParseEvent::Warning(format!(
-                "byte de status 0x{byte:02X} chegou antes do fim da mensagem; enviando o que já foi montado"
+                "{} 0x{byte:02X} {}",
+                crate::i18n::t("status byte", "byte de status", "byte de estado"),
+                crate::i18n::t(
+                    "arrived before the message ended; sending what was already assembled",
+                    "chegou antes do fim da mensagem; enviando o que já foi montado",
+                    "llegó antes del final del mensaje; se envía lo que ya estaba armado",
+                )
             )));
             self.finish(events);
         }
@@ -115,7 +121,12 @@ impl SerialMidiParser {
         match data_length(byte) {
             DataLength::Unknown => {
                 events.push(ParseEvent::Warning(format!(
-                    "byte de status inesperado 0x{byte:02X}"
+                    "{} 0x{byte:02X}",
+                    crate::i18n::t(
+                        "unexpected status byte",
+                        "byte de status inesperado",
+                        "byte de estado inesperado",
+                    )
                 )));
                 self.expected = Expected::Idle;
                 self.msg.clear();
@@ -134,13 +145,23 @@ impl SerialMidiParser {
         match self.expected {
             Expected::Idle => {
                 events.push(ParseEvent::Warning(format!(
-                    "byte de dados inesperado 0x{byte:02X}"
+                    "{} 0x{byte:02X}",
+                    crate::i18n::t(
+                        "unexpected data byte",
+                        "byte de dados inesperado",
+                        "byte de datos inesperado",
+                    )
                 )));
             }
             Expected::SysEx => {
                 if self.msg.len() >= SYSEX_LIMIT {
                     events.push(ParseEvent::Warning(
-                        "SysEx excedeu o limite e foi descartado".into(),
+                        crate::i18n::t(
+                            "SysEx exceeded the limit and was discarded",
+                            "SysEx excedeu o limite e foi descartado",
+                            "SysEx superó el límite y se descartó",
+                        )
+                        .into(),
                     ));
                     self.msg.clear();
                     self.expected = Expected::Idle;
@@ -195,7 +216,14 @@ impl SerialMidiParser {
 
 fn debug_event(msg: &[u8]) -> ParseEvent {
     if msg.len() < 4 {
-        return ParseEvent::Warning("quadro de depuração serial incompleto".into());
+        return ParseEvent::Warning(
+            crate::i18n::t(
+                "incomplete serial debug frame",
+                "quadro de depuração serial incompleto",
+                "cuadro de depuración serial incompleto",
+            )
+            .into(),
+        );
     }
     let len = msg[3] as usize;
     let payload = msg.get(4..4 + len).unwrap_or(&[]);
@@ -297,7 +325,7 @@ mod tests {
         assert_eq!(midi, vec![vec![0x90, 0x3C, 0x40], vec![0xF6]]);
         assert!(events.iter().any(|event| matches!(
             event,
-            ParseEvent::Warning(text) if text.contains("inesperado")
+            ParseEvent::Warning(text) if text.contains("0x3E")
         )));
     }
 

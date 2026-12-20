@@ -36,30 +36,54 @@ pub fn virtual_ports_available() -> bool {
 pub fn virtual_output_help() -> &'static str {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        "Esta saída virtual aparece nos outros programas enquanto o roteamento estiver ligado."
+        crate::i18n::t(
+            "This virtual output appears in other programs while routing is on.",
+            "Esta saída virtual aparece nos outros programas enquanto o roteamento estiver ligado.",
+            "Esta salida virtual aparece en los otros programas mientras el enrutado esté activo.",
+        )
     }
     #[cfg(windows)]
     {
-        "Esta saída virtual aparece nos outros programas. No Windows ela não depende do loopMIDI."
+        crate::i18n::t(
+            "This virtual output appears in other programs. On Windows it does not depend on loopMIDI.",
+            "Esta saída virtual aparece nos outros programas. No Windows ela não depende do loopMIDI.",
+            "Esta salida virtual aparece en los otros programas. En Windows no depende de loopMIDI.",
+        )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        "Este sistema não cria porta MIDI virtual."
+        crate::i18n::t(
+            "This system does not create a virtual MIDI port.",
+            "Este sistema não cria porta MIDI virtual.",
+            "Este sistema no crea un puerto MIDI virtual.",
+        )
     }
 }
 
 pub fn virtual_port_help() -> &'static str {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        "Esta porta virtual aparece nos outros programas enquanto o roteamento estiver ligado."
+        crate::i18n::t(
+            "This virtual port appears in other programs while routing is on.",
+            "Esta porta virtual aparece nos outros programas enquanto o roteamento estiver ligado.",
+            "Este puerto virtual aparece en los otros programas mientras el enrutado esté activo.",
+        )
     }
     #[cfg(windows)]
     {
-        "No Windows, a entrada virtual ainda precisa do loopMIDI. Sem ele, crie a porta no loopMIDI e escolha-a num nó MIDI comum."
+        crate::i18n::t(
+            "On Windows, virtual input still needs loopMIDI. Without it, create the port in loopMIDI and choose it on a regular MIDI node.",
+            "No Windows, a entrada virtual ainda precisa do loopMIDI. Sem ele, crie a porta no loopMIDI e escolha-a num nó MIDI comum.",
+            "En Windows, la entrada virtual todavía necesita loopMIDI. Sin él, cree el puerto en loopMIDI y elíjalo en un nodo MIDI común.",
+        )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        "Este sistema não cria porta MIDI virtual."
+        crate::i18n::t(
+            "This system does not create a virtual MIDI port.",
+            "Este sistema não cria porta MIDI virtual.",
+            "Este sistema no crea un puerto MIDI virtual.",
+        )
     }
 }
 
@@ -189,7 +213,12 @@ mod windows_driver {
         pub fn send(&self, message: &[u8]) -> Result<(), String> {
             let ok = unsafe { (self.api.send)(self.handle, message.as_ptr(), message.len() as u32) };
             if ok == 0 {
-                Err("o driver da porta virtual recusou o envio".into())
+                Err(crate::i18n::t(
+                    "the virtual port driver refused the send",
+                    "o driver da porta virtual recusou o envio",
+                    "el controlador del puerto virtual rechazó el envío",
+                )
+                .into())
             } else {
                 Ok(())
             }
@@ -231,7 +260,14 @@ mod windows_driver {
                 drop(Box::from_raw(instance));
                 FreeLibrary(api.module);
             }
-            return Err(format!("não foi possível criar a entrada virtual {name}"));
+            return Err(format!(
+                "{} {name}",
+                crate::i18n::t(
+                    "could not create the virtual input",
+                    "não foi possível criar a entrada virtual",
+                    "no se pudo crear la entrada virtual",
+                )
+            ));
         }
         Ok(DriverPort {
             api,
@@ -248,7 +284,14 @@ mod windows_driver {
             unsafe {
                 FreeLibrary(api.module);
             }
-            return Err(format!("não foi possível criar a saída virtual {name}"));
+            return Err(format!(
+                "{} {name}",
+                crate::i18n::t(
+                    "could not create the virtual output",
+                    "não foi possível criar a saída virtual",
+                    "no se pudo crear la salida virtual",
+                )
+            ));
         }
         Ok(DriverPort {
             api,
@@ -277,7 +320,12 @@ mod windows_driver {
         let dll = wide_name("teVirtualMIDI64.dll");
         let module = unsafe { LoadLibraryW(dll.as_ptr()) };
         if module.is_null() {
-            return Err("instale o loopMIDI para criar a entrada virtual neste Windows".into());
+            return Err(crate::i18n::t(
+                "install loopMIDI to create a virtual input on this Windows",
+                "instale o loopMIDI para criar a entrada virtual neste Windows",
+                "instale loopMIDI para crear la entrada virtual en este Windows",
+            )
+            .into());
         }
         let create = load_fn(module, b"virtualMIDICreatePortEx2\0")?;
         let close = load_fn(module, b"virtualMIDIClosePort\0")?;
@@ -294,7 +342,14 @@ mod windows_driver {
         let symbol = unsafe { GetProcAddress(module, name.as_ptr()) };
         symbol
             .map(|func| func as *const c_void)
-            .ok_or_else(|| "o driver teVirtualMIDI está incompleto".to_string())
+            .ok_or_else(|| {
+                crate::i18n::t(
+                    "the teVirtualMIDI driver is incomplete",
+                    "o driver teVirtualMIDI está incompleto",
+                    "el controlador teVirtualMIDI está incompleto",
+                )
+                .to_string()
+            })
     }
 
     fn wide_name(name: &str) -> Vec<u16> {

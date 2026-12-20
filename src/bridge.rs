@@ -58,7 +58,12 @@ impl Bridge {
             let _ = tx.send(BridgeEvent::Status(stamp(
                 started,
                 &format!(
-                    "Porta serial aberta em {} baud",
+                    "{} {} baud",
+                    crate::i18n::t(
+                        "Serial port open at",
+                        "Porta serial aberta em",
+                        "Puerto serial abierto a",
+                    ),
                     config.settings.baud_rate
                 ),
             )));
@@ -68,7 +73,11 @@ impl Bridge {
                     Ok(true) => {
                         let _ = tx.send(BridgeEvent::Debug(stamp(
                             started,
-                            "Porta serial em modo de baixa latência",
+                            crate::i18n::t(
+                                "Serial port in low-latency mode",
+                                "Porta serial em modo de baixa latência",
+                                "Puerto serial en modo de baja latencia",
+                            ),
                         )));
                     }
                     Ok(false) => {}
@@ -94,14 +103,22 @@ impl Bridge {
                 Ok(connection) => {
                     let _ = tx.send(BridgeEvent::Status(stamp(
                         started,
-                        &format!("Saída MIDI aberta: {}", route.port),
+                        &format!(
+                            "{}: {}",
+                            crate::i18n::t("MIDI output open", "Saída MIDI aberta", "Salida MIDI abierta"),
+                            route.port
+                        ),
                     )));
                     opened.push((route.port.clone(), connection));
                 }
                 Err(err) => {
                     let _ = tx.send(BridgeEvent::Status(stamp(
                         started,
-                        &format!("Falha ao abrir {}: {err}", route.port),
+                        &format!(
+                            "{} {}: {err}",
+                            crate::i18n::t("Could not open", "Falha ao abrir", "No se pudo abrir"),
+                            route.port
+                        ),
                     )));
                 }
             }
@@ -133,7 +150,11 @@ impl Bridge {
 
         let _ = tx.send(BridgeEvent::Status(stamp(
             started,
-            "Ponte serial ↔ MIDI iniciada",
+            crate::i18n::t(
+                "Serial to MIDI bridge started",
+                "Ponte serial ↔ MIDI iniciada",
+                "Puente serial ↔ MIDI iniciado",
+            ),
         )));
 
         Ok(Self {
@@ -188,7 +209,8 @@ fn serial_reader(
                                 let _ = tx.send(BridgeEvent::Debug(stamp(
                                     started,
                                     &format!(
-                                        "Serial → MIDI: {}  [{}]",
+                                        "{}: {}  [{}]",
+                                        crate::i18n::t("Serial to MIDI", "Serial → MIDI", "Serial → MIDI"),
                                         describe_midi(&message),
                                         hex_bytes(&message)
                                     ),
@@ -206,7 +228,10 @@ fn serial_reader(
                         ParseEvent::DebugText(text) => {
                             let _ = tx.send(BridgeEvent::Status(stamp(
                                 started,
-                                &format!("Serial diz: {text}"),
+                                &format!(
+                                    "{}: {text}",
+                                    crate::i18n::t("Serial says", "Serial diz", "La serial dice")
+                                ),
                             )));
                         }
                         ParseEvent::Warning(text) => {
@@ -222,7 +247,10 @@ fn serial_reader(
             Err(err) => {
                 let _ = tx.send(BridgeEvent::Status(stamp(
                     started,
-                    &format!("Erro de leitura serial: {err}"),
+                    &format!(
+                        "{}: {err}",
+                        crate::i18n::t("Serial read error", "Erro de leitura serial", "Error de lectura serial")
+                    ),
                 )));
                 break;
             }
@@ -260,7 +288,12 @@ pub(crate) fn open_serial(name: &str, settings: &Settings) -> Result<Box<dyn Ser
         .flow_control(flow)
         .timeout(Duration::from_millis(20))
         .open()
-        .map_err(|err| format!("Não foi possível abrir {name}: {err}"))
+        .map_err(|err| {
+            format!(
+                "{} {name}: {err}",
+                crate::i18n::t("Could not open", "Não foi possível abrir", "No se pudo abrir")
+            )
+        })
 }
 
 fn open_midi_out(name: &str) -> Result<MidiOutputConnection, String> {
@@ -269,7 +302,16 @@ fn open_midi_out(name: &str) -> Result<MidiOutputConnection, String> {
         .ports()
         .into_iter()
         .find(|port| output.port_name(port).ok().as_deref() == Some(name))
-        .ok_or_else(|| format!("Porta MIDI de saída não encontrada: {name}"))?;
+        .ok_or_else(|| {
+            format!(
+                "{}: {name}",
+                crate::i18n::t(
+                    "MIDI output port not found",
+                    "Porta MIDI de saída não encontrada",
+                    "No se encontró el puerto de salida MIDI",
+                )
+            )
+        })?;
     output
         .connect(&port, "midi-maestro-out")
         .map_err(|err| err.to_string())
@@ -288,7 +330,16 @@ fn open_midi_in(
         .ports()
         .into_iter()
         .find(|port| input.port_name(port).ok().as_deref() == Some(name))
-        .ok_or_else(|| format!("Porta MIDI de entrada não encontrada: {name}"))?;
+        .ok_or_else(|| {
+            format!(
+                "{}: {name}",
+                crate::i18n::t(
+                    "MIDI input port not found",
+                    "Porta MIDI de entrada não encontrada",
+                    "No se encontró el puerto de entrada MIDI",
+                )
+            )
+        })?;
 
     input
         .connect(
@@ -300,7 +351,8 @@ fn open_midi_in(
                     let _ = tx.send(BridgeEvent::Debug(stamp(
                         started,
                         &format!(
-                            "MIDI → serial: {}  [{}]",
+                            "{}: {}  [{}]",
+                            crate::i18n::t("MIDI to serial", "MIDI → serial", "MIDI → serial"),
                             describe_midi(message),
                             hex_bytes(message)
                         ),
@@ -364,7 +416,12 @@ fn send_to_outputs(
             if debug {
                 let _ = tx.send(BridgeEvent::Debug(stamp(
                     started,
-                    &format!("{}: mensagem bloqueada  [{}]", route.port, hex_bytes(message)),
+                    &format!(
+                        "{}: {}  [{}]",
+                        route.port,
+                        crate::i18n::t("message blocked", "mensagem bloqueada", "mensaje bloqueado"),
+                        hex_bytes(message)
+                    ),
                 )));
             }
             continue;
@@ -439,12 +496,24 @@ pub(crate) fn set_linux_low_latency(port_name: &str, enable: bool) -> Result<boo
     use std::os::unix::ffi::OsStrExt;
 
     let path = CString::new(std::ffi::OsStr::new(port_name).as_bytes())
-        .map_err(|_| "nome de porta serial inválido".to_string())?;
+        .map_err(|_| {
+            crate::i18n::t(
+                "invalid serial port name",
+                "nome de porta serial inválido",
+                "nombre de puerto serial inválido",
+            )
+            .to_string()
+        })?;
     unsafe {
         let fd = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK);
         if fd < 0 {
             return Err(format!(
-                "Não foi possível ajustar a latência de {port_name}"
+                "{} {port_name}",
+                crate::i18n::t(
+                    "Could not set the latency of",
+                    "Não foi possível ajustar a latência de",
+                    "No se pudo ajustar la latencia de",
+                )
             ));
         }
         let mut info: SerialStruct = std::mem::zeroed();
