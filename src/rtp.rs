@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use socket2::{Domain, Protocol, Socket, Type};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -169,6 +170,7 @@ pub struct RtpSession {
     commands: Sender<WorkerCommand>,
     outgoing: Sender<Vec<u8>>,
     status: Arc<Mutex<RtpStatus>>,
+    ports_open: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -182,6 +184,8 @@ impl RtpSession {
         let (commands, command_rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(RtpStatus::Stopped));
         let thread_status = status.clone();
+        let ports_open = Arc::new(AtomicBool::new(false));
+        let thread_ports = ports_open.clone();
         let thread = thread::spawn(move || {
             run_session(
                 config,
@@ -190,12 +194,14 @@ impl RtpSession {
                 on_midi,
                 on_status,
                 thread_status,
+                thread_ports,
             );
         });
         Ok(Self {
             commands,
             outgoing,
             status,
+            ports_open,
             thread: Some(thread),
         })
     }
@@ -213,6 +219,11 @@ impl RtpSession {
             .lock()
             .map(|status| status.clone())
             .unwrap_or(RtpStatus::Stopped)
+    }
+
+    /// Verdadeiro só enquanto o par UDP desta sessão está aberto.
+    pub fn ports_open(&self) -> bool {
+        self.ports_open.load(Ordering::SeqCst)
     }
 }
 
@@ -437,6 +448,7 @@ fn run_session(
     on_midi: impl Fn(Vec<u8>),
     on_status: impl Fn(RtpStatus),
     status: Arc<Mutex<RtpStatus>>,
+    ports_open: Arc<AtomicBool>,
 ) {
     let ssrc = random_u32();
     let started = Instant::now();
@@ -445,10 +457,12 @@ fn run_session(
     let mut buf = [0u8; 2048];
     let mut sockets = match open_pair(config.control_port) {
         Ok(pair) => {
+            ports_open.store(true, Ordering::SeqCst);
             invite_peer(&config, &pair, ssrc, &mut peer, &status, &on_status);
             Some(pair)
         }
         Err(err) => {
+            ports_open.store(false, Ordering::SeqCst);
             publish(&status, &on_status, RtpStatus::Error(err));
             None
         }
@@ -465,14 +479,19 @@ fn run_session(
                 }
                 peer = None;
                 sockets = None;
+                ports_open.store(false, Ordering::SeqCst);
                 config = next;
                 match open_pair(config.control_port) {
                     Ok(pair) => {
+                        ports_open.store(true, Ordering::SeqCst);
                         invite_peer(&config, &pair, ssrc, &mut peer, &status, &on_status);
                         sockets = Some(pair);
                         last_sync = Instant::now() - Duration::from_secs(1);
                     }
-                    Err(err) => publish(&status, &on_status, RtpStatus::Error(err)),
+                    Err(err) => {
+                        ports_open.store(false, Ordering::SeqCst);
+                        publish(&status, &on_status, RtpStatus::Error(err));
+                    }
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -589,6 +608,7 @@ fn run_session(
         bound.send_control(&packet, current.control);
         bound.send_data(&packet, current.data);
     }
+    ports_open.store(false, Ordering::SeqCst);
     publish(&status, &on_status, RtpStatus::Stopped);
 }
 
@@ -1065,6 +1085,28 @@ mod tests {
         assert_eq!(moved % 2, 0);
         assert!(ports.reserved(5004));
         assert!(ports.reserved(moved));
+    }
+
+    #[test]
+    fn a_session_that_cannot_bind_does_not_keep_its_ports_open() {
+        let _guard = port_test_lock();
+        let port = free_session_pair(5400);
+        let held = UdpSocket::bind(("0.0.0.0", port)).expect("porta de controle");
+        let session = RtpSession::start(
+            RtpConfig {
+                name: "Ocupada".into(),
+                control_port: port,
+                remote_host: String::new(),
+                remote_port: port,
+            },
+            |_| {},
+            |_| {},
+        )
+        .expect("a sessão começa mesmo se a porta falhar depois");
+        let status = wait_for(&session, |status| matches!(status, RtpStatus::Error(_)));
+        assert!(matches!(status, RtpStatus::Error(_)), "{status:?}");
+        assert!(!session.ports_open());
+        drop(held);
     }
 
     #[test]

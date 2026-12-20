@@ -222,7 +222,6 @@ impl Engine {
                             let session = Arc::new(session);
                             sinks.insert(node.id, Sink::Rtp(session.clone()));
                             rtp.insert(node.id, session);
-                            open_inputs += 1;
                         }
                         Err(err) => {
                             let _ = events_tx.send(EngineEvent::Status(err));
@@ -320,7 +319,7 @@ impl Engine {
     }
 
     pub fn has_open_input(&self) -> bool {
-        self.open_inputs > 0
+        self.open_inputs > 0 || self.rtp.values().any(|session| session.ports_open())
     }
 
     pub fn playback_sender(&self) -> Sender<Vec<u8>> {

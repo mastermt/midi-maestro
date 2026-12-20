@@ -1183,7 +1183,6 @@ impl SerialMidiApp {
     }
 
     fn start_recording(&mut self) {
-        self.halt_playback();
         let input_open = self
             .engine
             .as_ref()
@@ -1194,6 +1193,7 @@ impl SerialMidiApp {
             self.push_log(notice);
             return;
         }
+        self.halt_playback();
         if let Ok(mut take) = self.take.lock() {
             take.start_record();
         }
